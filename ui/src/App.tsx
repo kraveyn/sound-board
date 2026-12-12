@@ -1,0 +1,138 @@
+import { Power, Puzzle, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ConnectSheet } from "@/components/ConnectSheet";
+import { Footer } from "@/components/Footer";
+import { Guide, NewNote } from "@/components/Guide";
+import { Rack } from "@/components/Rack";
+import { ResizeEdges } from "@/components/ResizeEdges";
+import { StatusStrip } from "@/components/StatusStrip";
+import { TitleBar, type MenuItem } from "@/components/TitleBar";
+import { Welcome } from "@/components/Welcome";
+import { bridge, isHost } from "@/lib/bridge";
+import { describe, type Display } from "@/lib/naming";
+import type { Source, UiMessage } from "@/lib/types";
+import { useEngine } from "@/lib/useEngine";
+
+const send = (msg: UiMessage) => bridge.send(msg);
+
+function EmptyRack({ guiding }: { guiding: boolean }) {
+  return (
+    <div className="flex h-full min-h-[150px] flex-col items-start justify-center gap-4 rounded-[12px] border border-dashed border-ink/[0.12] px-5 py-6 animate-in fade-in duration-500">
+      <span className="empty-ring" aria-hidden="true" />
+      <div>
+        <div className="font-display text-[14px] font-semibold text-ink/85">{guiding ? "Waiting for the first sound" : "Nothing is playing"}</div>
+        <p className="mt-1 max-w-[240px] text-[12px] leading-[1.45] text-ink/50">
+          Start a song, a video or a call. It shows up here the moment it makes a sound.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const { state, env, history } = useEngine();
+  const [introDone, setIntroDone] = useState(false);
+  const [step, setStep] = useState<"listen" | "arrange">("listen");
+  const [sheetOpen, setSheetOpen] = useState(false);
+  // right after a drag, show the new order until the engine reports it back
+  const [local, setLocal] = useState<{ keys: string[]; at: number } | null>(null);
+
+  const sources: Source[] = useMemo(() => {
+    if (!state) return [];
+    if (!local) return state.sources;
+    const byKey = new Map(state.sources.map((s) => [s.key, s] as const));
+    if (local.keys.length !== state.sources.length || local.keys.some((k) => !byKey.has(k))) return state.sources;
+    return local.keys.map((k) => byKey.get(k) as Source);
+  }, [state, local]);
+
+  useEffect(() => {
+    if (!local || !state) return;
+    const same = state.sources.length === local.keys.length && state.sources.every((s, i) => s.key === local.keys[i]);
+    if (same || Date.now() - local.at > 1500) setLocal(null);
+  }, [state, local]);
+
+  const displays = useMemo(() => new Map<string, Display>(sources.map((s) => [s.key, describe(s)] as const)), [sources]);
+
+  const onReorder = useCallback((keys: string[]) => {
+    setLocal({ keys, at: Date.now() });
+    send({ type: "reorder", keys });
+  }, []);
+  const onBypass = useCallback((key: string, value: boolean) => send({ type: "setExempt", key, value }), []);
+  const onFocus = useCallback((key: string, tab?: string) => send({ type: "focus", key, tab }), []);
+  const openSheet = useCallback(() => setSheetOpen(true), []);
+  const closeSheet = useCallback(() => setSheetOpen(false), []);
+
+  const pinned = env?.pinned ?? false;
+  const welcome = !!state && !state.onboarded && !introDone;
+  const guiding = !!state && !state.onboarded && introDone;
+  const connected = (state?.browsers.length ?? 0) > 0;
+
+  const menu: MenuItem[] = [
+    { label: "Split browser tabs…", icon: Puzzle, onSelect: openSheet },
+    {
+      label: "Replay the intro",
+      icon: RotateCcw,
+      onSelect: () => {
+        setIntroDone(false);
+        setStep("listen");
+        send({ type: "onboarded", value: false });
+      },
+    },
+    { label: "Quit Sound Board", icon: Power, onSelect: () => send({ type: "quit" }), tone: "danger", divider: true },
+  ];
+
+  return (
+    <div className="shell" data-backdrop={isHost ? env?.backdrop || "acrylic" : "preview"}>
+      <TitleBar pinned={pinned} onPin={() => send({ type: "pin", value: !pinned })} onHide={() => send({ type: "hide" })} menu={menu} />
+
+      {!state ? (
+        <div className="flex flex-1 items-center gap-2 px-4 text-[12px] text-ink/40">
+          <span className="beacon" data-tone="listen" /> Starting…
+        </div>
+      ) : welcome ? (
+        <Welcome
+          onStart={() => {
+            setIntroDone(true);
+            bridge.mock()?.startIntro();
+          }}
+        />
+      ) : (
+        <>
+          <StatusStrip state={state} displays={displays} onToggle={(value) => send({ type: "setEnabled", value })} />
+          {guiding ? (
+            <Guide
+              step={step}
+              count={sources.length}
+              connected={connected}
+              onNext={() => setStep("arrange")}
+              onBack={() => setStep("listen")}
+              onConnect={openSheet}
+              onDone={() => {
+                send({ type: "ackAll" });
+                send({ type: "onboarded", value: true });
+                setStep("listen");
+              }}
+            />
+          ) : (
+            <NewNote sources={sources} displays={displays} onAck={() => send({ type: "ackAll" })} />
+          )}
+          <Rack
+            sources={sources}
+            displays={displays}
+            leader={state.leader}
+            enabled={state.enabled}
+            history={history}
+            empty={<EmptyRack guiding={guiding} />}
+            onReorder={onReorder}
+            onBypass={onBypass}
+            onFocus={onFocus}
+          />
+          <Footer browsers={state.browsers} version={env?.version} onConnect={openSheet} />
+        </>
+      )}
+
+      <ConnectSheet open={sheetOpen} env={env} browsers={state?.browsers ?? []} onClose={closeSheet} />
+      <ResizeEdges />
+    </div>
+  );
+}

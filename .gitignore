@@ -1,0 +1,11 @@
+# Build output (build.ps1 makes these)
+dist/
+build/
+ui/dist/
+ui/*.tsbuildinfo
+
+# Installed packages (npm install, run by build.ps1)
+ui/node_modules/
+
+# Microsoft's WebView2 SDK (build.ps1 downloads it from NuGet)
+host/lib/

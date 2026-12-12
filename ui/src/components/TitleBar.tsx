@@ -1,0 +1,102 @@
+import { Ellipsis, Pin, X, type LucideIcon } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { bridge, isHost } from "@/lib/bridge";
+import { cn } from "@/lib/utils";
+import { Logo } from "./Logo";
+
+export interface MenuItem {
+  label: string;
+  icon: LucideIcon;
+  onSelect: () => void;
+  tone?: "danger";
+  divider?: boolean;
+}
+
+interface Props {
+  pinned: boolean;
+  onPin: () => void;
+  onHide: () => void;
+  menu: MenuItem[];
+}
+
+export function TitleBar({ pinned, onPin, onHide, menu }: Props) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  // The whole bar moves the window, except its buttons.
+  const startDrag = (e: React.MouseEvent) => {
+    if (e.button !== 0 || !isHost) return;
+    if ((e.target as HTMLElement).closest("button,[data-no-drag]")) return;
+    e.preventDefault();
+    bridge.send({ type: "drag" });
+  };
+
+  return (
+    <header onMouseDown={startDrag} className="relative z-30 flex h-10 flex-none items-center gap-2 pl-3.5 pr-1.5">
+      <Logo className="size-4 flex-none" />
+      <span className="font-display text-[12.5px] font-semibold tracking-[-0.005em] text-ink/90">Sound Board</span>
+
+      <div className="ml-auto flex items-center gap-0.5">
+        <button
+          className="icon-btn"
+          data-on={pinned}
+          aria-pressed={pinned}
+          aria-label={pinned ? "Unpin" : "Pin on top"}
+          title={pinned ? "Pinned above other windows. Click to unpin." : "Pin above other windows"}
+          onClick={onPin}
+        >
+          <Pin className={cn("size-[15px] transition-transform", pinned && "-rotate-45 fill-current")} />
+        </button>
+
+        <div ref={menuRef} className="relative" data-no-drag>
+          <button className="icon-btn" aria-haspopup="menu" aria-expanded={open} aria-label="More" title="More" onClick={() => setOpen((o) => !o)}>
+            <Ellipsis className="size-4" />
+          </button>
+          {open && (
+            <div role="menu" className="menu absolute right-0 top-[34px] w-[212px] rounded-[10px] p-1 animate-in fade-in zoom-in-95 slide-in-from-top-1 duration-150">
+              {menu.map((m) => (
+                <Fragment key={m.label}>
+                  {m.divider && <div className="mx-2 my-1 h-px bg-ink/10" />}
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false);
+                      m.onSelect();
+                    }}
+                    className={cn(
+                      "flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left text-[12.5px] text-ink/85 hover:bg-ink/[0.08] hover:text-ink",
+                      m.tone === "danger" && "hover:bg-[rgb(255_99_88/0.14)] hover:text-[rgb(255_160_150)]",
+                    )}
+                  >
+                    <m.icon className="size-[15px] opacity-75" />
+                    {m.label}
+                  </button>
+                </Fragment>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button className="icon-btn" aria-label="Hide to tray" title="Hide to tray (it keeps working)" onClick={onHide}>
+          <X className="size-4" />
+        </button>
+      </div>
+    </header>
+  );
+}
