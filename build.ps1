@@ -51,14 +51,30 @@ if (-not $SkipUi) {
 }
 
 Step 'Widget host (C#, .NET Framework 4.8)'
+# A running widget keeps its .exe locked. Windows still lets a running .exe be renamed, so move it aside:
+# the widget keeps running, and the next start picks up the new build.
+$exe = Join-Path $dist 'SoundBoard.exe'
+Get-ChildItem $dist -Filter 'SoundBoard.old*.exe' -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.FullName -ErrorAction SilentlyContinue }
+if (Test-Path $exe) {
+    try { [IO.File]::Open($exe, 'Open', 'ReadWrite', 'None').Dispose() }
+    catch {
+        $aside = Join-Path $dist ("SoundBoard.old-{0:yyyyMMddHHmmss}.exe" -f (Get-Date))
+        Move-Item $exe $aside
+        Write-Host "Sound Board is running: its old .exe was moved aside. Quit it from the tray and start it again to use this build." -ForegroundColor Yellow
+    }
+}
 $refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll',
           "$lib\Microsoft.Web.WebView2.Core.dll", "$lib\Microsoft.Web.WebView2.WinForms.dll") | ForEach-Object { "/reference:$_" }
 $sources = Get-ChildItem "$root\host\src\*.cs" | ForEach-Object { $_.FullName }
 Csc (@('/target:winexe', '/platform:x64', '/optimize+', "/out:$dist\SoundBoard.exe",
        "/win32icon:$root\host\assets\SoundBoard.ico", "/win32manifest:$root\host\app.manifest") + $refs + $sources)
 Copy-Item "$root\host\App.config" "$dist\SoundBoard.exe.config" -Force
-Copy-Item "$lib\Microsoft.Web.WebView2.Core.dll", "$lib\Microsoft.Web.WebView2.WinForms.dll", "$lib\WebView2Loader.dll" $dist -Force
-Copy-Item "$root\host\assets\SoundBoard.ico" $dist -Force
+foreach ($file in "$lib\Microsoft.Web.WebView2.Core.dll", "$lib\Microsoft.Web.WebView2.WinForms.dll", "$lib\WebView2Loader.dll", "$root\host\assets\SoundBoard.ico") {
+    $to = Join-Path $dist (Split-Path $file -Leaf)
+    # a running widget keeps these open; copy only what actually changed
+    if ((Test-Path $to) -and (Get-FileHash $to).Hash -eq (Get-FileHash $file).Hash) { continue }
+    Copy-Item $file $to -Force
+}
 
 Step 'Assemble'
 $uiOut = Join-Path $dist 'ui'

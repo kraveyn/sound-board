@@ -19,6 +19,13 @@ internal static class Tests
         return new PlanItem { Key = key, Active = active, Exempt = exempt, CurrentlyDucked = ducked, MaybePlaying = maybe };
     }
 
+    private static int TicksToReach(double gain, double target, double outMs, double inMs)
+    {
+        int ticks = 0;
+        while (gain != target && ticks < 10000) { gain = Fade.Step(gain, target, 50, outMs, inMs); ticks++; }
+        return ticks;
+    }
+
     private static int Main()
     {
         // ---- planner ----
@@ -65,6 +72,17 @@ internal static class Tests
         var c = new Activity();
         Check(c.Update(0, true, 0, 600), "zero attack counts immediately (tabs)");
         Check(c.EverHeard, "ever heard is recorded");
+
+        // ---- fade timing ----
+        Check(Math.Abs(Fade.Step(1, 0, 50, 300, 1000) - (1 - 50.0 / 300)) < 1e-9, "fading out moves by tick / fade-out time");
+        Check(Math.Abs(Fade.Step(0.5, 1, 50, 300, 1000) - 0.55) < 1e-9, "fading in moves by tick / fade-in time");
+        Check(Fade.Step(1, 0, 50, 0, 1000) == 0 && Fade.Step(0, 1, 50, 300, 0) == 1, "a fade time of 0 is instant");
+        Check(Fade.Step(0.01, 0, 50, 300, 1000) == 0 && Fade.Step(0.99, 1, 50, 300, 1000) == 1, "a fade stops exactly at its target");
+        Check(TicksToReach(1, 0, 2000, 1000) == 40, "a 2 s fade out takes 2 s at 50 ms a tick");
+        Check(TicksToReach(0, 1, 300, 5000) == 100, "a 5 s fade in takes 5 s");
+        Check(TicksToReach(0.5, 1, 300, 2000) == 20, "turning back halfway takes half the time");
+        Check(Fade.Clamp(99999, Fade.MaxOutMs, 300) == 3000 && Fade.Clamp(-20, Fade.MaxInMs, 1000) == 0, "fade times stay in range");
+        Check(Fade.Clamp(double.NaN, Fade.MaxInMs, 1000) == 1000 && Fade.Clamp(1234.4, Fade.MaxInMs, 1000) == 1234, "bad fade times fall back");
 
         // ---- keys ----
         Check(Keys.HostOf("https://www.instagram.com/reels/abc/") == "instagram.com", "www. stripped");

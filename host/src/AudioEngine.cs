@@ -60,7 +60,7 @@ namespace SoundBoard
 
     /// <summary>
     /// Owns every Core Audio object on one MTA thread. Every 50 ms it reads the peak meters, decides who is
-    /// ducked (see <see cref="DuckPlanner"/>) and fades app volumes / mutes tabs accordingly.
+    /// ducked (see <see cref="DuckPlanner"/>), fades app volumes and asks the browser connector to fade tabs.
     /// Everything else talks to it by posting actions onto its queue.
     /// </summary>
     internal sealed class AudioEngine
@@ -70,7 +70,7 @@ namespace SoundBoard
         private const double PingEveryMs = 20000, SaveDelayMs = 800, IgnoredResetMs = 60000;
         private const float PeakThreshold = 0.0015f;                 // about -56 dBFS
         private const double AppAttackMs = 50, AppHoldMs = 1500, SiteHoldMs = 500;
-        private const double FadeOutMs = 280, FadeInMs = 900;
+        private const double TabRetryMs = 1500;                     // ask a tab again if it hasn't followed by then
         private const double LingerMs = 30 * 60 * 1000;             // a silent source stays in the rack this long
         private static Guid EventContext = new Guid("5d0b3a51-7f3e-4b8f-9d0e-1f6a2b9c7e41");
 
@@ -94,7 +94,9 @@ namespace SoundBoard
         private readonly Dictionary<uint, ProcInfo> _procs = new Dictionary<uint, ProcInfo>();
         private readonly Dictionary<string, Identity> _ids = new Dictionary<string, Identity>();
         private readonly Dictionary<int, BrowserConn> _conns = new Dictionary<int, BrowserConn>();
-        private readonly Dictionary<string, double> _muteRequests = new Dictionary<string, double>();
+        private sealed class TabRequest { public bool Duck; public double At; }
+        /// <summary>"conn:tabId" -> what we last asked the browser to do with that tab, and when.</summary>
+        private readonly Dictionary<string, TabRequest> _tabRequests = new Dictionary<string, TabRequest>();
         private HashSet<string> _hiddenApps = new HashSet<string>();
         private readonly uint _ourPid = (uint)Process.GetCurrentProcess().Id;
         private string _leader;
@@ -508,7 +510,7 @@ namespace SoundBoard
                 }
                 id.DuckedBy = duck ? by : null;
                 if (id.Type == "app") ApplyApp(id, duck, dt);
-                else ApplySite(id, duck, now);
+                else ApplySite(id, duck, now, dt);
             }
         }
 
@@ -537,9 +539,7 @@ namespace SoundBoard
             var sessions = _sessions.Values.Where(s => s.Key == id.Key).ToList();
             if (duck) foreach (var s in sessions) Capture(s);
 
-            double target = duck ? 0.0 : 1.0;
-            if (id.Gain > target) id.Gain = Math.Max(target, id.Gain - dt / FadeOutMs);
-            else if (id.Gain < target) id.Gain = Math.Min(target, id.Gain + dt / FadeInMs);
+            id.Gain = Fade.Step(id.Gain, duck ? 0.0 : 1.0, dt, _settings.FadeOutMs, _settings.FadeInMs);
 
             if (!duck && id.Gain >= 1.0)
             {
@@ -615,25 +615,44 @@ namespace SoundBoard
             try { s.Volume.SetMasterVolume(v, ref EventContext); } catch { }
         }
 
-        private void ApplySite(Identity id, bool duck, double now)
+        /// <summary>
+        /// The connector does the real fade inside the browser (see browser-extension/background.js) and then mutes
+        /// the tab while it waits. Here we only say which way each tab should go, once, and ask again if it doesn't.
+        /// </summary>
+        private void ApplySite(Identity id, bool duck, double now, double dt)
         {
             id.Ducked = duck;
-            id.Gain = duck ? 0.0 : 1.0;
+            id.Gain = Fade.Step(id.Gain, duck ? 0.0 : 1.0, dt, _settings.FadeOutMs, _settings.FadeInMs);   // mirrors the browser, for the rack
             foreach (var t in id.Tabs)
             {
-                if (duck && !t.Muted) RequestMute(t, true, now);
-                else if (!duck && t.MutedByUs) RequestMute(t, false, now);
+                string k = t.Conn + ":" + t.Id;
+                TabRequest r;
+                _tabRequests.TryGetValue(k, out r);
+                if (duck)
+                {
+                    if (t.Muted && !t.MutedByUs) continue;          // muted by the user: already quiet, and theirs
+                    if (r == null || !r.Duck) RequestTab(t, k, true, now);
+                    else if (!t.Muted && now - r.At > _settings.FadeOutMs + TabRetryMs) RequestTab(t, k, true, now);
+                }
+                else if (r != null && r.Duck)
+                {
+                    RequestTab(t, k, false, now);                   // bring it back, even if it is still on its way down
+                }
+                else if (t.MutedByUs && (r == null || now - r.At > _settings.FadeInMs + TabRetryMs))
+                {
+                    RequestTab(t, k, false, now);                   // left muted by an earlier run, or the request was lost
+                }
             }
         }
 
-        private void RequestMute(TabInfo t, bool muted, double now)
+        private void RequestTab(TabInfo t, string k, bool duck, double now)
         {
             if (_server == null) return;
-            string k = t.Conn + ":" + t.Id + (muted ? "+" : "-");
-            double last;
-            if (_muteRequests.TryGetValue(k, out last) && now - last < 900) return;
-            _muteRequests[k] = now;
-            _server.Send(t.Conn, Json.Stringify(new Dictionary<string, object> { { "type", "mute" }, { "tabId", t.Id }, { "muted", muted } }));
+            _tabRequests[k] = new TabRequest { Duck = duck, At = now };
+            _server.Send(t.Conn, Json.Stringify(new Dictionary<string, object>
+            {
+                { "type", "mute" }, { "tabId", t.Id }, { "muted", duck }, { "fadeMs", duck ? _settings.FadeOutMs : _settings.FadeInMs },
+            }));
         }
 
         private void RestoreAll()
@@ -648,8 +667,13 @@ namespace SoundBoard
             if (_server != null)
                 foreach (var c in _conns.Values)
                     foreach (var t in c.Tabs)
-                        if (t.MutedByUs)
-                            _server.Send(c.Id, Json.Stringify(new Dictionary<string, object> { { "type", "mute" }, { "tabId", t.Id }, { "muted", false } }));
+                    {
+                        TabRequest r;
+                        bool fading = _tabRequests.TryGetValue(c.Id + ":" + t.Id, out r) && r.Duck;
+                        if (t.MutedByUs || fading)
+                            _server.Send(c.Id, Json.Stringify(new Dictionary<string, object> { { "type", "mute" }, { "tabId", t.Id }, { "muted", false }, { "fadeMs", 0 } }));
+                    }
+            _tabRequests.Clear();
             _settings.SavedVolumes.Clear();
         }
 
@@ -717,6 +741,8 @@ namespace SoundBoard
                 { "sources", sources },
                 { "browsers", browsers },
                 { "port", _server != null ? _server.Port : 0 },
+                { "fadeOutMs", _settings.FadeOutMs },
+                { "fadeInMs", _settings.FadeInMs },
             };
             handler(Json.Stringify(msg));
         }
@@ -808,6 +834,15 @@ namespace SoundBoard
                     break;
                 case "focus":
                     FocusSource(key, Json.Str(msg, "tab"));
+                    break;
+                case "setFades":
+                    int fadeOut = Fade.Clamp(Json.Num(msg, "fadeOutMs", _settings.FadeOutMs), Fade.MaxOutMs, _settings.FadeOutMs);
+                    int fadeIn = Fade.Clamp(Json.Num(msg, "fadeInMs", _settings.FadeInMs), Fade.MaxInMs, _settings.FadeInMs);
+                    if (fadeOut == _settings.FadeOutMs && fadeIn == _settings.FadeInMs) break;
+                    _settings.FadeOutMs = fadeOut;
+                    _settings.FadeInMs = fadeIn;
+                    _settingsDirty = true;
+                    Log.Write("fades: out " + fadeOut + " ms, in " + fadeIn + " ms");
                     break;
             }
             _pushRequested = true;
@@ -915,6 +950,8 @@ namespace SoundBoard
                 }
             }
             _hiddenApps = new HashSet<string>(_conns.Values.Where(c => c.Hello && c.Exe != null).Select(c => Keys.ForApp(c.Exe)));
+            var open = new HashSet<string>(_conns.Values.SelectMany(c => c.Tabs.Select(t => c.Id + ":" + t.Id)));
+            foreach (var gone in _tabRequests.Keys.Where(k => !open.Contains(k)).ToList()) _tabRequests.Remove(gone);
         }
 
         private void PingBrowsers()

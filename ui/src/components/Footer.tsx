@@ -1,7 +1,25 @@
 import { Puzzle } from "lucide-react";
+import { seconds, shortSeconds } from "@/lib/fades";
 import type { BrowserLink } from "@/lib/types";
 
-export function Footer({ browsers, version, onConnect }: { browsers: BrowserLink[]; version?: string; onConnect: () => void }) {
+/** ‾\_/‾ : full, fade out, quiet, fade back in */
+function FadeGlyph() {
+  return (
+    <svg viewBox="0 0 20 12" className="h-3 w-5 flex-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1 2.5h3.5l3 7h4l4.5-7H19" />
+    </svg>
+  );
+}
+
+interface Props {
+  browsers: BrowserLink[];
+  fadeOutMs: number;
+  fadeInMs: number;
+  onConnect: () => void;
+  onFades: () => void;
+}
+
+export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Props) {
   const connected = browsers.length > 0;
   return (
     <footer className="flex h-9 flex-none items-center gap-2 border-t border-ink/[0.06] px-4 text-[11px] text-ink/45">
@@ -20,7 +38,15 @@ export function Footer({ browsers, version, onConnect }: { browsers: BrowserLink
           </span>
         </button>
       )}
-      {version && <span className="ml-auto flex-none tabular-nums text-ink/25">v{version}</span>}
+      <button
+        onClick={onFades}
+        className="-mr-1.5 ml-auto flex flex-none items-center gap-1.5 rounded-[6px] px-1.5 py-1 tabular-nums text-ink/50 transition-colors hover:bg-ink/[0.07] hover:text-ink/85"
+        title={`Fade timing: out ${seconds(fadeOutMs)}, in ${seconds(fadeInMs)}`}
+        aria-label={`Fade timing: out ${seconds(fadeOutMs)}, in ${seconds(fadeInMs)}`}
+      >
+        <FadeGlyph />
+        {shortSeconds(fadeOutMs)} · {shortSeconds(fadeInMs)}
+      </button>
     </footer>
   );
 }

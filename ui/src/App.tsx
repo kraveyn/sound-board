@@ -1,6 +1,7 @@
-import { Power, Puzzle, RotateCcw } from "lucide-react";
+import { Power, Puzzle, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConnectSheet } from "@/components/ConnectSheet";
+import { FadeSheet } from "@/components/FadeSheet";
 import { Footer } from "@/components/Footer";
 import { Guide, NewNote } from "@/components/Guide";
 import { Rack } from "@/components/Rack";
@@ -9,6 +10,7 @@ import { StatusStrip } from "@/components/StatusStrip";
 import { TitleBar, type MenuItem } from "@/components/TitleBar";
 import { Welcome } from "@/components/Welcome";
 import { bridge, isHost } from "@/lib/bridge";
+import { FADE_DEFAULTS } from "@/lib/fades";
 import { describe, type Display } from "@/lib/naming";
 import type { Source, UiMessage } from "@/lib/types";
 import { useEngine } from "@/lib/useEngine";
@@ -34,6 +36,7 @@ export default function App() {
   const [introDone, setIntroDone] = useState(false);
   const [step, setStep] = useState<"listen" | "arrange">("listen");
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [fadesOpen, setFadesOpen] = useState(false);
   // right after a drag, show the new order until the engine reports it back
   const [local, setLocal] = useState<{ keys: string[]; at: number } | null>(null);
 
@@ -61,6 +64,9 @@ export default function App() {
   const onFocus = useCallback((key: string, tab?: string) => send({ type: "focus", key, tab }), []);
   const openSheet = useCallback(() => setSheetOpen(true), []);
   const closeSheet = useCallback(() => setSheetOpen(false), []);
+  const openFades = useCallback(() => setFadesOpen(true), []);
+  const closeFades = useCallback(() => setFadesOpen(false), []);
+  const onFades = useCallback((fadeOutMs: number, fadeInMs: number) => send({ type: "setFades", fadeOutMs, fadeInMs }), []);
 
   const pinned = env?.pinned ?? false;
   const welcome = !!state && !state.onboarded && !introDone;
@@ -68,6 +74,7 @@ export default function App() {
   const connected = (state?.browsers.length ?? 0) > 0;
 
   const menu: MenuItem[] = [
+    { label: "Fade timing…", icon: SlidersHorizontal, onSelect: openFades },
     { label: "Split browser tabs…", icon: Puzzle, onSelect: openSheet },
     {
       label: "Replay the intro",
@@ -82,9 +89,21 @@ export default function App() {
   ];
 
   return (
-    <div className="shell" data-backdrop={isHost ? env?.backdrop || "acrylic" : "preview"}>
-      <TitleBar pinned={pinned} onPin={() => send({ type: "pin", value: !pinned })} onHide={() => send({ type: "hide" })} menu={menu} />
+    <div
+      className="shell"
+      data-backdrop={isHost ? env?.backdrop || "acrylic" : "preview"}
+      data-sheet={sheetOpen || fadesOpen ? "" : undefined}
+    >
+      <TitleBar
+        pinned={pinned}
+        onPin={() => send({ type: "pin", value: !pinned })}
+        onHide={() => send({ type: "hide" })}
+        menu={menu}
+        note={env ? `Sound Board ${env.version}` : undefined}
+      />
 
+      {/* everything a sheet can cover: it blurs itself while one is open (see .stage) */}
+      <div className="stage">
       {!state ? (
         <div className="flex flex-1 items-center gap-2 px-4 text-[12px] text-ink/40">
           <span className="beacon" data-tone="listen" /> Starting…
@@ -127,11 +146,26 @@ export default function App() {
             onBypass={onBypass}
             onFocus={onFocus}
           />
-          <Footer browsers={state.browsers} version={env?.version} onConnect={openSheet} />
+          <Footer
+            browsers={state.browsers}
+            fadeOutMs={state.fadeOutMs ?? FADE_DEFAULTS.fadeOutMs}
+            fadeInMs={state.fadeInMs ?? FADE_DEFAULTS.fadeInMs}
+            onConnect={openSheet}
+            onFades={openFades}
+          />
         </>
       )}
+      </div>
 
       <ConnectSheet open={sheetOpen} env={env} browsers={state?.browsers ?? []} onClose={closeSheet} />
+      <FadeSheet
+        open={fadesOpen}
+        fadeOutMs={state?.fadeOutMs ?? FADE_DEFAULTS.fadeOutMs}
+        fadeInMs={state?.fadeInMs ?? FADE_DEFAULTS.fadeInMs}
+        browsers={(state?.browsers ?? []).map((b) => b.name)}
+        onChange={onFades}
+        onClose={closeFades}
+      />
       <ResizeEdges />
     </div>
   );

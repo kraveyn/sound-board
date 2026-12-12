@@ -50,6 +50,8 @@ export interface EngineState {
   sources: Source[]; // in rack order, top first
   browsers: BrowserLink[];
   port: number;
+  fadeOutMs: number; // how long the sources below take to go quiet
+  fadeInMs: number; // and to come back
 }
 
 export interface InstalledBrowser {
@@ -88,4 +90,5 @@ export type UiMessage =
   | { type: "ack"; key: string }
   | { type: "ackAll" }
   | { type: "onboarded"; value: boolean }
-  | { type: "focus"; key: string; tab?: string };
+  | { type: "focus"; key: string; tab?: string }
+  | { type: "setFades"; fadeOutMs: number; fadeInMs: number };

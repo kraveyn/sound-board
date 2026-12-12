@@ -1,6 +1,8 @@
 // A stand-in for the Windows host, used when the UI runs in an ordinary browser (the preview).
 // It simulates a few sources and runs the same ducking rules as host/src/Planner.cs.
+import { FADE_DEFAULTS, FADE_IN_MAX, FADE_OUT_MAX, fadeStep } from "./fades";
 import type { EngineState, HostEnv, HostMessage, Source, Tab, UiMessage } from "./types";
+import { clamp } from "./utils";
 
 type Listener = (msg: HostMessage) => void;
 type NoticeListener = (text: string) => void;
@@ -32,8 +34,7 @@ interface Sim {
 const TICK = 50;
 const APP_HOLD = 1500;
 const SITE_HOLD = 500;
-const FADE_OUT = 280;
-const FADE_IN = 900;
+
 const THRESHOLD = 0.0015;
 const CYCLE = 22000;
 
@@ -89,6 +90,8 @@ export class MockHost {
   private exempt = new Set<string>();
   private unacked = new Set<string>();
   private enabled = true;
+  private fadeOut = FADE_DEFAULTS.fadeOutMs;
+  private fadeIn = FADE_DEFAULTS.fadeInMs;
   private onboarded = false;
   private leader: string | null = null;
   private t = 0; // simulation clock
@@ -101,7 +104,7 @@ export class MockHost {
   private timer: number | undefined;
   private env: HostEnv = {
     type: "env",
-    version: "0.1.0",
+    version: "0.2.0",
     extensionPath: "C:\\Sound Board\\browser-extension",
     defaultBrowser: "Opera GX",
     installedBrowsers: [
@@ -178,6 +181,10 @@ export class MockHost {
         break;
       case "setEnabled":
         this.enabled = msg.value;
+        break;
+      case "setFades":
+        this.fadeOut = clamp(Math.round(msg.fadeOutMs), 0, FADE_OUT_MAX);
+        this.fadeIn = clamp(Math.round(msg.fadeInMs), 0, FADE_IN_MAX);
         break;
       case "setExempt":
         if (msg.value) this.exempt.add(msg.key);
@@ -278,7 +285,7 @@ export class MockHost {
         heard = raw > THRESHOLD;
       } else {
         heard = s.wants; // a tab stays "audible" while muted
-        raw = s.wants && !s.ducked ? src : 0;
+        raw = s.wants ? src * s.gain * s.gain : 0; // the connector turns the page down, then mutes it
       }
       if (heard) {
         s.lastHeard = t;
@@ -326,13 +333,7 @@ export class MockHost {
       s.ducked = by !== null;
       s.duckedBy = by;
       if (s.ducked) anyDucked = true;
-      if (s.type === "app") {
-        const target = s.ducked ? 0 : 1;
-        if (s.gain > target) s.gain = Math.max(target, s.gain - TICK / FADE_OUT);
-        else if (s.gain < target) s.gain = Math.min(target, s.gain + TICK / FADE_IN);
-      } else {
-        s.gain = s.ducked ? 0 : 1;
-      }
+      s.gain = fadeStep(s.gain, s.ducked ? 0 : 1, TICK, this.fadeOut, this.fadeIn);
     }
     this.leader = anyDucked ? winner : null;
 
@@ -361,8 +362,8 @@ export class MockHost {
       url: s.tab!.url,
       favicon: "",
       audible: s.wants,
-      muted: s.ducked,
-      mutedByUs: s.ducked,
+      muted: s.ducked && s.gain === 0,
+      mutedByUs: s.ducked && s.gain === 0,
       browser: "Opera GX",
     };
     return { ...base, host: s.host, tabs: [tab] };
@@ -383,6 +384,8 @@ export class MockHost {
       sources,
       browsers: [{ id: 1, name: "Opera GX", tabs }],
       port: 47731,
+      fadeOutMs: this.fadeOut,
+      fadeInMs: this.fadeIn,
     };
     this.emit(state);
   }

@@ -23,6 +23,8 @@ namespace SoundBoard
         public int X = int.MinValue, Y = int.MinValue;
         public int Height;                      // logical (96 dpi) pixels; 0 = default
         public string Backdrop = "auto";        // auto | acrylic | mica | blur | none
+        public int FadeOutMs = Fade.DefaultOutMs;  // how long the sources below take to go quiet
+        public int FadeInMs = Fade.DefaultInMs;    // and to come back
 
         /// <summary>Priority order of every source ever seen, highest first. Sources that are not playing keep their slot.</summary>
         public List<string> Order = new List<string>();
@@ -47,6 +49,8 @@ namespace SoundBoard
                 if (Json.Get(d, "y") != null) s.Y = (int)Json.Num(d, "y");
                 s.Height = (int)Json.Num(d, "height");
                 s.Backdrop = Json.Str(d, "backdrop") ?? "auto";
+                s.FadeOutMs = Fade.Clamp(Json.Num(d, "fadeOutMs", Fade.DefaultOutMs), Fade.MaxOutMs, Fade.DefaultOutMs);
+                s.FadeInMs = Fade.Clamp(Json.Num(d, "fadeInMs", Fade.DefaultInMs), Fade.MaxInMs, Fade.DefaultInMs);
                 s.Order = Json.Arr(d, "order").Select(o => Convert.ToString(o, CultureInfo.InvariantCulture)).Where(k => !string.IsNullOrEmpty(k)).Distinct().ToList();
                 s.Exempt = new HashSet<string>(Json.Arr(d, "exempt").Select(o => Convert.ToString(o, CultureInfo.InvariantCulture)));
                 s.Unacked = new HashSet<string>(Json.Arr(d, "unacked").Select(o => Convert.ToString(o, CultureInfo.InvariantCulture)));
@@ -77,6 +81,8 @@ namespace SoundBoard
                         { "trayHintShown", TrayHintShown },
                         { "height", Height },
                         { "backdrop", Backdrop },
+                        { "fadeOutMs", FadeOutMs },
+                        { "fadeInMs", FadeInMs },
                         { "order", Order.ToList() },
                         { "exempt", Exempt.ToList() },
                         { "unacked", Unacked.ToList() },

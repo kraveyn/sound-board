@@ -91,6 +91,35 @@ namespace SoundBoard
         }
     }
 
+    /// <summary>
+    /// Fade timing, which the user chooses. A source's gain runs from 1 (as loud as its owner set it) to 0
+    /// (silent); the volume applied is gain², which sounds even. A time is how long a whole fade takes, so
+    /// turning back halfway through takes half as long.
+    /// </summary>
+    internal static class Fade
+    {
+        public const int DefaultOutMs = 300, DefaultInMs = 1000;
+        public const int MaxOutMs = 3000, MaxInMs = 5000;
+
+        /// <summary>Moves gain one tick toward target. A time of 0 jumps straight there.</summary>
+        public static double Step(double gain, double target, double dtMs, double outMs, double inMs)
+        {
+            if (gain == target) return gain;
+            double ms = gain > target ? outMs : inMs;
+            if (ms <= 0) return target;
+            double delta = dtMs / ms;
+            if (Math.Abs(target - gain) <= delta + 1e-9) return target;
+            return gain > target ? gain - delta : gain + delta;
+        }
+
+        /// <summary>Keeps a stored or requested time between 0 and max.</summary>
+        public static int Clamp(double ms, int max, int fallback)
+        {
+            if (double.IsNaN(ms) || double.IsInfinity(ms)) return fallback;
+            return (int)Math.Round(Math.Max(0, Math.Min(max, ms)));
+        }
+    }
+
     internal static class Keys
     {
         public static string ForApp(string exe) { return "app:" + (exe ?? "").ToLowerInvariant(); }

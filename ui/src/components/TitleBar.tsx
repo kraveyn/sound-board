@@ -17,9 +17,10 @@ interface Props {
   onPin: () => void;
   onHide: () => void;
   menu: MenuItem[];
+  note?: string; // a quiet line at the foot of the menu, such as the version
 }
 
-export function TitleBar({ pinned, onPin, onHide, menu }: Props) {
+export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -89,6 +90,7 @@ export function TitleBar({ pinned, onPin, onHide, menu }: Props) {
                   </button>
                 </Fragment>
               ))}
+              {note && <div className="mt-1 border-t border-ink/10 px-2.5 pb-1 pt-2 text-[11px] tabular-nums text-ink/35">{note}</div>}
             </div>
           )}
         </div>
