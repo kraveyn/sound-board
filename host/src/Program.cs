@@ -7,27 +7,34 @@ using System.Windows.Forms;
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 [assembly: AssemblyTitle("Sound Board")]
 [assembly: AssemblyProduct("Sound Board")]
-[assembly: AssemblyDescription("Lets the right sound win: ducks background audio when something more important plays.")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyDescription("Pauses what is playing underneath when something higher in your list starts, and plays it again after.")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace SoundBoard
 {
     internal static class Program
     {
+        /// <summary>
+        /// For trying the window out next to a running copy: SOUNDBOARD_SANDBOX=1 runs a separate instance that only
+        /// watches (it never pauses, mutes or turns anything down) and doesn't open the browser connector's port.
+        /// </summary>
+        public static readonly bool Sandbox = Environment.GetEnvironmentVariable("SOUNDBOARD_SANDBOX") == "1";
+
         [STAThread]
         private static int Main(string[] args)
         {
+            string suffix = Sandbox ? ".Sandbox" : "";
             bool created;
-            using (var mutex = new Mutex(true, @"Local\SoundBoard.Instance", out created))
+            using (var mutex = new Mutex(true, @"Local\SoundBoard.Instance" + suffix, out created))
             {
                 if (!created)
                 {
                     // Already running: ask that copy to show itself instead of starting a second one.
-                    try { using (var ev = EventWaitHandle.OpenExisting(@"Local\SoundBoard.Show")) ev.Set(); } catch { }
+                    try { using (var ev = EventWaitHandle.OpenExisting(@"Local\SoundBoard.Show" + suffix)) ev.Set(); } catch { }
                     return 0;
                 }
-                using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SoundBoard.Show"))
+                using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SoundBoard.Show" + suffix))
                     return Run(args, showEvent);
             }
         }
@@ -39,16 +46,18 @@ namespace SoundBoard
 
             var paths = AppPaths.Resolve();
             Log.Init(paths.LogFile);
-            Log.Write("Sound Board " + AppInfo.Version + " starting");
+            Log.Write("Sound Board " + AppInfo.Version + " starting" + (Sandbox ? " (sandbox: watching only)" : ""));
             Application.ThreadException += (s, e) => Log.Write("UI error: " + e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("fatal: " + e.ExceptionObject);
 
             var settings = Settings.Load(paths.SettingsFile);
-            var engine = new AudioEngine(settings, paths);
+            var media = Sandbox ? null : new MediaControls();
+            var engine = new AudioEngine(settings, paths, media) { Passive = Sandbox };
             var server = new ExtensionServer();
+            if (media != null) media.Start();
             engine.AttachServer(server);
             engine.Start();
-            server.Start();
+            if (!Sandbox) server.Start();
 
             bool startHidden = Array.IndexOf(args, "--hidden") >= 0;
             using (var form = new MainForm(settings, engine, paths, startHidden))
@@ -66,7 +75,8 @@ namespace SoundBoard
                 Application.Run(form);
             }
 
-            engine.Stop();           // puts every ducked app back to its own volume and unmutes our tabs
+            engine.Stop();           // puts every held app back to its own volume, plays what it paused, lets our tabs go
+            if (media != null) media.Stop();
             server.Stop();
             Log.Write("Sound Board stopped");
             return 0;

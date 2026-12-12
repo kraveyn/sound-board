@@ -3,13 +3,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FADE_IN_MAX, FADE_OUT_MAX, FADE_STEP, PRESETS, seconds } from "@/lib/fades";
 import { cn, listNames } from "@/lib/utils";
 
-// The little picture: the sound below (green) while something higher (amber) starts and stops.
+// The little picture: the sound below (green) while something above it (amber) starts and stops.
 const W = 300;
 const H = 62;
 const TOP = 13;
 const BOTTOM = 54;
 const LEAD = 500; // ms shown before the higher source starts
-const HOLD = 1600; // ms it plays after the fade out
+const HOLD = 1600; // ms the one above plays, while this one is paused
 const TAIL = 500; // ms shown after the fade in
 
 function Envelope({ out, back }: { out: number; back: number }) {
@@ -41,11 +41,11 @@ function Envelope({ out, back }: { out: number; back: number }) {
       <div className="flex items-center justify-between text-[10.5px] text-ink/50">
         <span className="flex items-center gap-1.5">
           <i className="env-key-line" />
-          Sound below
+          What's below
         </span>
         <span className="flex items-center gap-1.5">
           <i className="env-key-band" />
-          Something higher plays
+          Paused while something above plays
         </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="mt-2 block h-auto w-full overflow-visible" aria-hidden="true">
@@ -123,7 +123,7 @@ interface Props {
   onClose: () => void;
 }
 
-/** Lets people choose how quickly the sources below go quiet, and how gently they come back. */
+/** Lets people choose how quickly the sources below fade out before they pause, and how gently they come back. */
 export function FadeSheet({ open, fadeOutMs, fadeInMs, browsers, onChange, onClose }: Props) {
   const [out, setOut] = useState(fadeOutMs);
   const [back, setBack] = useState(fadeInMs);
@@ -181,7 +181,7 @@ export function FadeSheet({ open, fadeOutMs, fadeInMs, browsers, onChange, onClo
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-[17px] font-semibold leading-tight tracking-[-0.015em]">Fade timing</h2>
             <p className="mt-1.5 text-[12px] leading-[1.45] text-ink/60">
-              How fast the sources below go quiet when something higher starts, and how gently they come back once it stops.
+              How quickly what's below fades out before it pauses, and how gently it fades back in when it plays again.
             </p>
           </div>
           <button className="icon-btn -mr-1.5 -mt-1 flex-none" aria-label="Close" onClick={close}>
@@ -194,8 +194,8 @@ export function FadeSheet({ open, fadeOutMs, fadeInMs, browsers, onChange, onClo
         </div>
 
         <div className="mt-4 space-y-3.5">
-          <TimeSlider id="fade-out" label="Fade out" hint="when something higher starts" value={out} max={FADE_OUT_MAX} onChange={(v) => set(v, back)} />
-          <TimeSlider id="fade-in" label="Fade in" hint="after it stops" value={back} max={FADE_IN_MAX} onChange={(v) => set(out, v)} />
+          <TimeSlider id="fade-out" label="Fade out" hint="before it pauses" value={out} max={FADE_OUT_MAX} onChange={(v) => set(v, back)} />
+          <TimeSlider id="fade-in" label="Fade in" hint="as it plays again" value={back} max={FADE_IN_MAX} onChange={(v) => set(out, v)} />
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Presets">

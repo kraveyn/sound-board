@@ -63,7 +63,7 @@ export function Guide({ step, count, connected, onNext, onBack, onDone, onConnec
       ) : (
         <>
           <p className="mt-2.5 text-[12.5px] leading-[1.45] text-ink/75">
-            Drag to set who wins. Anything higher fades out everything below it. Music starts at the bottom.
+            Drag them into the order you like. When one plays, the ones below it pause until it stops. Music starts at the bottom.
           </p>
           <div className="mt-3 flex items-center gap-1.5">
             <Button size="sm" onClick={onDone}>

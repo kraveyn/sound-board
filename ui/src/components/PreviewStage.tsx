@@ -27,16 +27,27 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
   const mock = bridge.mock();
   const [, refresh] = useReducer((x: number) => x + 1, 0);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
 
   useEffect(() => {
     if (!mock) return;
     const off = mock.onNotice((text) => setToast({ id: Date.now(), text }));
+    const offView = bridge.subscribe((msg) => {
+      if (msg.type === "view") setCollapsed(msg.collapsed);
+    });
     const timer = window.setInterval(refresh, 250);
     return () => {
       off();
+      offView();
       window.clearInterval(timer);
     };
   }, [mock]);
+
+  // a click anywhere outside the widget stands in for clicking another app
+  const clickAway = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("[data-widget],aside,[role=status]")) return;
+    if (mock?.collapse()) refresh();
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -45,7 +56,7 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
   }, [toast]);
 
   return (
-    <div className="relative min-h-screen w-full overflow-hidden bg-[#0b0d12] text-ink">
+    <div className="relative min-h-screen w-full overflow-hidden bg-[#0b0d12] text-ink" onMouseDown={clickAway}>
       {/* wallpaper */}
       <div
         aria-hidden="true"
@@ -68,8 +79,8 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
             <span className="eyebrow ml-1">Preview</span>
           </div>
           <p className="mt-2 text-[12.5px] leading-[1.5] text-ink/65">
-            The sounds here are pretend. On Windows the widget listens to your real apps and browser tabs, and turns the real
-            volumes down and back up.
+            The sounds here are pretend. On Windows the widget listens to your real apps and browser tabs, pauses what's below
+            the one playing, and plays it again after. Click anywhere outside the widget to see it shrink to its chip.
           </p>
           <div className="mt-3 grid grid-cols-2 gap-1.5">
             {CONTROLS.map((c) => {
@@ -131,11 +142,21 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div
-            className="relative h-[560px] w-[352px] overflow-hidden rounded-[8px] bg-[rgb(36_37_42/0.42)] shadow-[0_30px_70px_-12px_rgb(0_0_0/0.65),0_0_0_1px_rgb(255_255_255/0.1)]"
-            style={{ backdropFilter: "blur(38px) saturate(1.7)", WebkitBackdropFilter: "blur(38px) saturate(1.7)" }}
-          >
-            {children}
+          <div className="relative h-[560px] w-[352px]">
+            <div
+              data-widget
+              className="absolute bottom-0 right-0 overflow-hidden rounded-[8px] bg-[rgb(36_37_42/0.42)] shadow-[0_30px_70px_-12px_rgb(0_0_0/0.65),0_0_0_1px_rgb(255_255_255/0.1)]"
+              style={{
+                width: collapsed ? 164 : 352,
+                height: collapsed ? 40 : 560,
+                // like the window: the content fades first, then it shrinks; growing back starts at once
+                transition: `width 190ms cubic-bezier(.33,1,.68,1) ${collapsed ? 140 : 0}ms, height 190ms cubic-bezier(.33,1,.68,1) ${collapsed ? 140 : 0}ms`,
+                backdropFilter: "blur(38px) saturate(1.7)",
+                WebkitBackdropFilter: "blur(38px) saturate(1.7)",
+              }}
+            >
+              {children}
+            </div>
           </div>
         </div>
       </div>

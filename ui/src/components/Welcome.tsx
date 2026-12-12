@@ -1,4 +1,4 @@
-import { ArrowRight, Clapperboard, Music2, Play, VolumeX } from "lucide-react";
+import { ArrowRight, Clapperboard, Music2, Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 function Bars() {
@@ -17,13 +17,12 @@ export function Welcome({ onStart }: { onStart: () => void }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-5 pt-1">
       <div className="card p-2.5 animate-in fade-in slide-in-from-bottom-2 duration-500" aria-hidden="true">
-        <div className="mb-2 flex items-center justify-between px-1">
+        <div className="mb-2 px-1">
           <span className="eyebrow">Your rack</span>
-          <span className="text-[10.5px] font-medium text-ink/40">higher wins</span>
         </div>
         <div className="flex flex-col gap-1.5">
           <div className="demo-row demo-top">
-            <span className="w-4 text-center text-[10px] font-semibold tabular-nums text-signal/90">01</span>
+            <span className="w-4 text-center text-[10px] font-semibold tabular-nums text-ink/35">01</span>
             <span className="demo-tile">
               <Clapperboard className="size-3.5" />
             </span>
@@ -50,8 +49,8 @@ export function Welcome({ onStart }: { onStart: () => void }) {
                 <Bars />
               </span>
               <span className="demo-faded flex items-center gap-1 self-center text-[11px] text-duck [grid-area:1/1]">
-                <VolumeX className="size-3" />
-                faded
+                <Pause className="size-3 fill-current" />
+                paused
               </span>
             </span>
           </div>
@@ -59,13 +58,13 @@ export function Welcome({ onStart }: { onStart: () => void }) {
       </div>
 
       <h1 className="mt-6 font-display text-[27px] font-semibold leading-[1.06] tracking-[-0.025em] text-ink animate-in fade-in slide-in-from-bottom-2 duration-500">
-        Let the right
+        One sound
         <br />
-        sound win.
+        at a time.
       </h1>
       <p className="mt-3 text-[13px] leading-[1.5] text-ink/60 animate-in fade-in duration-700">
-        Everything that makes sound lines up in a rack. When something higher up plays, everything below it fades out, then
-        fades back in when it stops.
+        Everything that makes sound lines up in a rack. When something starts playing, what's below it pauses, then picks up
+        where it left off once it stops.
       </p>
 
       <div className="mt-auto flex items-center gap-3 pt-6">

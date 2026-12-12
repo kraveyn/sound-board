@@ -63,7 +63,12 @@ if (Test-Path $exe) {
         Write-Host "Sound Board is running: its old .exe was moved aside. Quit it from the tray and start it again to use this build." -ForegroundColor Yellow
     }
 }
+# Windows' media controls (to pause and play apps) come from the WinRT metadata that ships with Windows 10 and 11.
+$fw  = Split-Path $csc
+$wmd = Join-Path $env:WINDIR 'System32\WinMetadata'
 $refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll',
+          "$fw\System.Runtime.dll", "$fw\System.Runtime.WindowsRuntime.dll", "$fw\System.Runtime.InteropServices.WindowsRuntime.dll",
+          "$wmd\Windows.Foundation.winmd", "$wmd\Windows.Media.winmd",
           "$lib\Microsoft.Web.WebView2.Core.dll", "$lib\Microsoft.Web.WebView2.WinForms.dll") | ForEach-Object { "/reference:$_" }
 $sources = Get-ChildItem "$root\host\src\*.cs" | ForEach-Object { $_.FullName }
 Csc (@('/target:winexe', '/platform:x64', '/optimize+', "/out:$dist\SoundBoard.exe",

@@ -35,14 +35,19 @@ namespace SoundBoard
     {
         public int Conn, Id, WindowId;
         public string Title, Url, Favicon, Browser, BrowserKey, Key;
+        public string Hold;          // what the connector is doing to it: fading | paused | muted | left | null
         public bool Audible, Muted, MutedByUs, Active;
+
+        /// <summary>Paused, muted or on its way there because of Sound Board, so it will play again once let go.</summary>
+        public bool HeldByUs { get { return MutedByUs || Hold == "paused" || Hold == "muted" || Hold == "fading"; } }
     }
 
     internal sealed class BrowserConn
     {
         public int Id;
-        public string Name, Exe;
+        public string Name, Exe, Version;
         public bool Hello;
+        public bool Pauses;          // a connector new enough to pause tabs (0.3+); older ones can only mute
         public List<TabInfo> Tabs = new List<TabInfo>();
     }
 
@@ -54,14 +59,18 @@ namespace SoundBoard
         public int SessionCount;
         public float RawLevel, Level;
         public double Gain = 1.0;
+        public Hold Hold = Hold.None;
+        public double HoldAt, PlaySentAt = double.NegativeInfinity, SoundingSince = -1;
+        public string MediaAppId;    // the player we paused, so we can play the same one again
         public readonly Activity Activity = new Activity();
         public readonly List<TabInfo> Tabs = new List<TabInfo>();
     }
 
     /// <summary>
-    /// Owns every Core Audio object on one MTA thread. Every 50 ms it reads the peak meters, decides who is
-    /// ducked (see <see cref="DuckPlanner"/>), fades app volumes and asks the browser connector to fade tabs.
-    /// Everything else talks to it by posting actions onto its queue.
+    /// Owns every Core Audio object on one MTA thread. Every 50 ms it reads the peak meters, decides which sources
+    /// are held (see <see cref="DuckPlanner"/>), fades apps out and pauses them through Windows' media controls (or
+    /// turns them down when they can't be paused, see <see cref="HoldLogic"/>), and asks the browser connector to do
+    /// the same with tabs. Everything else talks to it by posting actions onto its queue.
     /// </summary>
     internal sealed class AudioEngine
     {
@@ -71,12 +80,17 @@ namespace SoundBoard
         private const float PeakThreshold = 0.0015f;                 // about -56 dBFS
         private const double AppAttackMs = 50, AppHoldMs = 1500, SiteHoldMs = 500;
         private const double TabRetryMs = 1500;                     // ask a tab again if it hasn't followed by then
+        private const double HoldRetryMs = 4000;                    // a tab pause takes a moment longer: the connector checks it went quiet
+        private const double PlayGraceMs = 2000;                    // after "play", count the player as playing until Windows catches up
         private const double LingerMs = 30 * 60 * 1000;             // a silent source stays in the rack this long
         private static Guid EventContext = new Guid("5d0b3a51-7f3e-4b8f-9d0e-1f6a2b9c7e41");
 
         private readonly Settings _settings;
         private readonly AppPaths _paths;
+        private readonly MediaControls _media;
         private ExtensionServer _server;
+        private IAudioEndpointVolume _endpoint;                     // the default output device's own volume
+        private string _endpointId;
         private readonly ConcurrentQueue<Action> _queue = new ConcurrentQueue<Action>();
         private readonly AutoResetEvent _wake = new AutoResetEvent(false);
         private Thread _thread;
@@ -84,6 +98,8 @@ namespace SoundBoard
 
         /// <summary>Set by the window: only build UI snapshots while someone can see them.</summary>
         public volatile bool UiActive;
+        /// <summary>Watch only: plan as usual but never touch a volume, a player or a tab (the sandbox copy).</summary>
+        public bool Passive;
         /// <summary>Raised on the engine thread with a JSON snapshot for the UI.</summary>
         public event Action<string> StateReady;
 
@@ -102,10 +118,11 @@ namespace SoundBoard
         private string _leader;
         private double _now;
 
-        public AudioEngine(Settings settings, AppPaths paths)
+        public AudioEngine(Settings settings, AppPaths paths, MediaControls media)
         {
             _settings = settings;
             _paths = paths;
+            _media = media;
         }
 
         public bool Enabled { get { return _settings.Enabled; } }
@@ -164,8 +181,12 @@ namespace SoundBoard
                 }
                 sb.AppendLine("sources:");
                 foreach (var id in _ids.Values.OrderBy(x => x.Key))
-                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "  {0,-34} {1,-22} present={2} playing={3} heard={4} sessions={5} music={6}",
-                        id.Key, id.Name, id.Present, id.Playing, id.Activity.EverHeard, id.SessionCount, id.Music));
+                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "  {0,-34} {1,-22} present={2} playing={3} heard={4} sessions={5} music={6} hold={7}",
+                        id.Key, id.Name, id.Present, id.Playing, id.Activity.EverHeard, id.SessionCount, id.Music, id.Hold));
+                sb.AppendLine("media players:");
+                if (_media != null)
+                    foreach (var m in _media.Sessions)
+                        sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "  {0,-50} exe={1} playing={2} paused={3}", m.AppId, m.Exe ?? "?", m.Playing, m.Paused));
                 result = sb.ToString();
                 done.Set();
             });
@@ -236,6 +257,8 @@ namespace SoundBoard
             _sessions.Clear();
             foreach (var m in _managers.Values) Release(m, true);
             _managers.Clear();
+            Release(_endpoint, true);
+            _endpoint = null;
             Release(_enumerator, true);
             _settings.Save();
         }
@@ -277,6 +300,43 @@ namespace SoundBoard
                 Release(_managers[gone], true);
                 _managers.Remove(gone);
             }
+            RefreshEndpoint();
+        }
+
+        /// <summary>Keeps hold of the default output device's volume control, following it when the default changes.</summary>
+        private void RefreshEndpoint()
+        {
+            IMMDevice dev = null;
+            try
+            {
+                string id = null;
+                if (_enumerator.GetDefaultAudioEndpoint(EDataFlow.Render, ERole.Multimedia, out dev) == 0 && dev != null) dev.GetId(out id);
+                if (id == _endpointId && (_endpoint != null || id == null)) return;
+                Release(_endpoint, true);
+                _endpoint = null;
+                _endpointId = id;
+                if (id == null) return;
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                object o;
+                if (dev.Activate(ref iid, AudioConst.CLSCTX_ALL, IntPtr.Zero, out o) == 0 && o != null) _endpoint = (IAudioEndpointVolume)o;
+                _pushRequested = true;
+            }
+            catch (Exception ex) { Log.Write("output volume: " + ex.Message); }
+            finally { Release(dev, false); }
+        }
+
+        private Dictionary<string, object> DescribeMaster()
+        {
+            if (_endpoint == null) return null;
+            float level;
+            bool muted;
+            try
+            {
+                if (_endpoint.GetMasterVolumeLevelScalar(out level) != 0) return null;
+                if (_endpoint.GetMute(out muted) != 0) muted = false;
+            }
+            catch { return null; }
+            return new Dictionary<string, object> { { "volume", Math.Round(level, 3) }, { "muted", muted } };
         }
 
         private void ScanSessions()
@@ -436,7 +496,10 @@ namespace SoundBoard
                 float shown;
                 if (id.Type == "app")
                 {
-                    id.Playing = id.Activity.Update(now, id.RawLevel > PeakThreshold, AppAttackMs, AppHoldMs);
+                    bool sounding = id.RawLevel > PeakThreshold;
+                    id.Playing = id.Activity.Update(now, sounding, AppAttackMs, AppHoldMs);
+                    if (!sounding) id.SoundingSince = -1;
+                    else if (id.SoundingSince < 0) id.SoundingSince = now;
                     shown = id.RawLevel;
                 }
                 else
@@ -460,8 +523,9 @@ namespace SoundBoard
         private bool IsPresent(Identity id, double now)
         {
             if (id.Type == "site") return id.Tabs.Count > 0;
-            if (id.SessionCount == 0) return false;
             if (_hiddenApps.Contains(id.Key)) return false;     // its tabs are listed one by one instead
+            if (id.Hold == Hold.Paused || id.Hold == Hold.Pausing) return true;   // we owe it a "play", even if its audio stream closed
+            if (id.SessionCount == 0) return false;
             if (id.Ducked || id.Gain < 0.999) return true;
             return id.Activity.EverHeard && now - id.Activity.LastHeard < LingerMs;
         }
@@ -486,7 +550,8 @@ namespace SoundBoard
                     Active = id.Playing,
                     Exempt = _settings.Exempt.Contains(id.Key),
                     CurrentlyDucked = id.Ducked,
-                    MaybePlaying = id.Type == "app" ? id.AnyActiveSession : id.Tabs.Any(t => t.MutedByUs),
+                    // held by us and will play again once let go, so it keeps the ones below it down for now
+                    MaybePlaying = id.Type == "app" ? HoldLogic.WillPlayWhenReleased(id.Hold, id.AnyActiveSession) : id.Tabs.Any(t => t.HeldByUs),
                 });
             }
 
@@ -509,7 +574,8 @@ namespace SoundBoard
                     plan.DuckedBy.TryGetValue(id.Key, out by);
                 }
                 id.DuckedBy = duck ? by : null;
-                if (id.Type == "app") ApplyApp(id, duck, dt);
+                if (Passive) { id.Ducked = duck; continue; }
+                if (id.Type == "app") ApplyApp(id, duck, now, dt);
                 else ApplySite(id, duck, now, dt);
             }
         }
@@ -531,17 +597,95 @@ namespace SoundBoard
             _pushRequested = true;
         }
 
-        private void ApplyApp(Identity id, bool duck, double dt)
+        /// <summary>The app's player in Windows' media controls, if it has one. A playing one wins over a paused one.</summary>
+        private MediaInfo FindMedia(Identity id)
+        {
+            if (_media == null || id.Exe == null) return null;
+            MediaInfo best = null;
+            foreach (var m in _media.Sessions)
+            {
+                if (!MediaMatch.Matches(m.AppId, m.Exe, id.Exe)) continue;
+                if (best == null || (m.Playing && !best.Playing) || (id.MediaAppId != null && m.AppId == id.MediaAppId && !best.Playing)) best = m;
+            }
+            return best;
+        }
+
+        private void ApplyApp(Identity id, bool duck, double now, double dt)
         {
             id.Ducked = duck;
-            if (!duck && id.Gain >= 1.0) return;          // steady state: leave the app's volume alone
+            if (!duck && id.Hold == Hold.None && id.Gain >= 1.0) return;   // steady state: leave the app alone
+
+            var media = FindMedia(id);
+            bool justPlayed = now - id.PlaySentAt < PlayGraceMs;   // Windows takes a moment to report that it plays again
+            var step = HoldLogic.Next(id.Hold, new HoldInput
+            {
+                Duck = duck,
+                CanPause = media != null && (!media.Playing || media.CanPause),
+                MediaPlaying = justPlayed || (media != null && media.Playing),
+                MediaPaused = !justPlayed && media != null && media.Paused,
+                Gain = id.Gain,
+                InModeMs = now - id.HoldAt,
+                SoundingMs = id.SoundingSince < 0 ? 0 : now - id.SoundingSince,
+            });
+            if (step.Mode != id.Hold)
+            {
+                if (step.Mode == Hold.Paused || step.Mode == Hold.Lowered || step.Mode == Hold.Left || id.Hold == Hold.Paused)
+                    Log.Write(id.Exe + ": " + id.Hold.ToString().ToLowerInvariant() + " -> " + step.Mode.ToString().ToLowerInvariant());
+                id.Hold = step.Mode;
+                id.HoldAt = now;
+                _pushRequested = true;
+            }
 
             var sessions = _sessions.Values.Where(s => s.Key == id.Key).ToList();
-            if (duck) foreach (var s in sessions) Capture(s);
+            if (step.Pause && media != null)
+            {
+                id.MediaAppId = media.AppId;
+                string exe = id.Exe;
+                _media.Pause(media.AppId, ok => { if (!ok) Log.Write(exe + ": Windows did not take the pause"); });
+            }
+            if (step.Restore)
+            {
+                // paused, so nobody hears this: give the app its own volume back while it waits
+                foreach (var s in sessions)
+                {
+                    if (s.Saved < 0) continue;
+                    SetVolume(s, s.Saved);
+                    s.Saved = -1f;
+                    s.LastApplied = -1f;
+                }
+                id.Gain = 1.0;
+                ForgetSavedVolume(id.Exe);
+            }
+            if (step.FromSilence)
+            {
+                foreach (var s in sessions)
+                {
+                    Capture(s);
+                    if (s.Saved < 0) continue;
+                    SetVolume(s, 0f);
+                    s.LastApplied = 0f;
+                }
+                id.Gain = 0.0;
+            }
+            if (step.Play)
+            {
+                string appId = media != null ? media.AppId : id.MediaAppId;
+                if (appId != null)
+                {
+                    string exe = id.Exe;
+                    _media.Play(appId, ok => { if (!ok) Log.Write(exe + ": Windows did not take the play"); });
+                    id.PlaySentAt = now;
+                }
+                id.MediaAppId = null;
+            }
 
-            id.Gain = Fade.Step(id.Gain, duck ? 0.0 : 1.0, dt, _settings.FadeOutMs, _settings.FadeInMs);
+            bool down = step.Target < 1.0;
+            if (!down && id.Gain >= 1.0) return;          // at its own volume (or paused at it): nothing to fade
+            if (down) foreach (var s in sessions) Capture(s);
 
-            if (!duck && id.Gain >= 1.0)
+            id.Gain = Fade.Step(id.Gain, step.Target, dt, _settings.FadeOutMs, _settings.FadeInMs);
+
+            if (!down && id.Gain >= 1.0)
             {
                 foreach (var s in sessions)
                 {
@@ -595,7 +739,7 @@ namespace SoundBoard
         private void FixStaleSavedVolume(Session s, Identity id)
         {
             double saved;
-            if (id.Ducked || id.Gain < 1.0 || s.Exe == null || !_settings.SavedVolumes.TryGetValue(s.Exe, out saved)) return;
+            if (Passive || id.Ducked || id.Gain < 1.0 || s.Exe == null || !_settings.SavedVolumes.TryGetValue(s.Exe, out saved)) return;
             float cur;
             try { if (s.Volume == null || s.Volume.GetMasterVolume(out cur) != 0) return; } catch { return; }
             if (cur < 0.02f && saved > cur)
@@ -616,8 +760,9 @@ namespace SoundBoard
         }
 
         /// <summary>
-        /// The connector does the real fade inside the browser (see browser-extension/background.js) and then mutes
-        /// the tab while it waits. Here we only say which way each tab should go, once, and ask again if it doesn't.
+        /// The connector does the real work inside the browser (see browser-extension/background.js): it fades the tab
+        /// out, pauses what was playing in it (or mutes it, when nothing in it can be paused), and plays it again later.
+        /// Here we only say which way each tab should go, once, and ask again if it doesn't.
         /// </summary>
         private void ApplySite(Identity id, bool duck, double now, double dt)
         {
@@ -628,6 +773,26 @@ namespace SoundBoard
                 string k = t.Conn + ":" + t.Id;
                 TabRequest r;
                 _tabRequests.TryGetValue(k, out r);
+                BrowserConn c;
+                if (_conns.TryGetValue(t.Conn, out c) && c.Pauses)
+                {
+                    if (duck)
+                    {
+                        if (r == null || !r.Duck) RequestHold(t, k, true, now);
+                        else if (t.Hold == null && now - r.At > _settings.FadeOutMs + HoldRetryMs) RequestHold(t, k, true, now);
+                    }
+                    else if (r != null && r.Duck)
+                    {
+                        RequestHold(t, k, false, now);              // let it go, even if it is still on its way down
+                    }
+                    else if (t.HeldByUs && (r == null || now - r.At > _settings.FadeInMs + HoldRetryMs))
+                    {
+                        RequestHold(t, k, false, now);              // left held by an earlier run, or the request was lost
+                    }
+                    continue;
+                }
+
+                // an older connector (0.2) can only fade and mute
                 if (duck)
                 {
                     if (t.Muted && !t.MutedByUs) continue;          // muted by the user: already quiet, and theirs
@@ -655,6 +820,17 @@ namespace SoundBoard
             }));
         }
 
+        private void RequestHold(TabInfo t, string k, bool hold, double now)
+        {
+            if (_server == null) return;
+            _tabRequests[k] = new TabRequest { Duck = hold, At = now };
+            _server.Send(t.Conn, Json.Stringify(new Dictionary<string, object>
+            {
+                { "type", "hold" }, { "tabId", t.Id }, { "hold", hold }, { "fadeMs", hold ? _settings.FadeOutMs : _settings.FadeInMs },
+            }));
+        }
+
+        /// <summary>On the way out: every app and tab back to how it was, and playing again if we paused it.</summary>
         private void RestoreAll()
         {
             foreach (var s in _sessions.Values)
@@ -663,14 +839,29 @@ namespace SoundBoard
                 SetVolume(s, s.Saved);
                 s.Saved = -1f;
             }
-            foreach (var id in _ids.Values) { id.Gain = 1.0; id.Ducked = false; }
+            foreach (var id in _ids.Values)
+            {
+                if (id.Type == "app" && (id.Hold == Hold.Paused || id.Hold == Hold.Pausing) && _media != null)
+                {
+                    var media = FindMedia(id);
+                    string appId = id.MediaAppId ?? (media != null ? media.AppId : null);
+                    if (appId != null) _media.Play(appId, null);
+                }
+                id.Hold = Hold.None;
+                id.MediaAppId = null;
+                id.Gain = 1.0;
+                id.Ducked = false;
+            }
             if (_server != null)
                 foreach (var c in _conns.Values)
                     foreach (var t in c.Tabs)
                     {
                         TabRequest r;
-                        bool fading = _tabRequests.TryGetValue(c.Id + ":" + t.Id, out r) && r.Duck;
-                        if (t.MutedByUs || fading)
+                        bool asked = _tabRequests.TryGetValue(c.Id + ":" + t.Id, out r) && r.Duck;
+                        if (!t.HeldByUs && !asked) continue;
+                        if (c.Pauses)
+                            _server.Send(c.Id, Json.Stringify(new Dictionary<string, object> { { "type", "hold" }, { "tabId", t.Id }, { "hold", false }, { "fadeMs", 0 } }));
+                        else
                             _server.Send(c.Id, Json.Stringify(new Dictionary<string, object> { { "type", "mute" }, { "tabId", t.Id }, { "muted", false }, { "fadeMs", 0 } }));
                     }
             _tabRequests.Clear();
@@ -730,7 +921,7 @@ namespace SoundBoard
                 if (_ids.TryGetValue(key, out id) && id.Present) sources.Add(Describe(id));
             }
             var browsers = _conns.Values.Where(c => c.Hello)
-                .Select(c => (object)new Dictionary<string, object> { { "id", c.Id }, { "name", c.Name }, { "tabs", c.Tabs.Count } })
+                .Select(c => (object)new Dictionary<string, object> { { "id", c.Id }, { "name", c.Name }, { "tabs", c.Tabs.Count }, { "outdated", !c.Pauses } })
                 .ToList();
             var msg = new Dictionary<string, object>
             {
@@ -743,8 +934,51 @@ namespace SoundBoard
                 { "port", _server != null ? _server.Port : 0 },
                 { "fadeOutMs", _settings.FadeOutMs },
                 { "fadeInMs", _settings.FadeInMs },
+                { "master", DescribeMaster() },
             };
             handler(Json.Stringify(msg));
+        }
+
+        /// <summary>What we are doing to it, for the rack: fading | paused | muted, or null when it plays (or rests) as it likes.</summary>
+        private static string HoldName(Identity id)
+        {
+            if (id.Type == "app")
+            {
+                switch (id.Hold)
+                {
+                    case Hold.Fading:
+                    case Hold.Pausing: return "fading";
+                    case Hold.Paused: return "paused";
+                    case Hold.Lowered: return "muted";
+                    default: return null;
+                }
+            }
+            if (id.Tabs.Any(t => t.Hold == "paused")) return "paused";
+            if (id.Tabs.Any(t => t.Hold == "muted" || t.MutedByUs)) return "muted";
+            if (id.Tabs.Any(t => t.Hold == "fading")) return "fading";
+            return null;
+        }
+
+        /// <summary>The level the user set for it: an app's own volume in Windows, or the widget's level for a site.</summary>
+        private double VolumeOf(Identity id)
+        {
+            if (id.Type == "site")
+            {
+                double lv;
+                return id.Host != null && _settings.SiteLevels.TryGetValue(id.Host, out lv) ? lv : 1.0;
+            }
+            double best = -1;
+            foreach (var s in _sessions.Values)
+            {
+                if (s.Key != id.Key) continue;
+                float v = s.Saved;                          // while we are fading it, its own level is the one we saved
+                if (v < 0)
+                {
+                    try { if (s.Volume == null || s.Volume.GetMasterVolume(out v) != 0) continue; } catch { continue; }
+                }
+                if (v > best) best = v;
+            }
+            return best < 0 ? 1.0 : best;
         }
 
         private Dictionary<string, object> Describe(Identity id)
@@ -759,6 +993,8 @@ namespace SoundBoard
                 { "ducked", id.Ducked },
                 { "duckedBy", id.DuckedBy },
                 { "gain", Math.Round(id.Gain, 3) },
+                { "hold", HoldName(id) },
+                { "volume", Math.Round(VolumeOf(id), 3) },
                 { "exempt", _settings.Exempt.Contains(id.Key) },
                 { "isNew", _settings.Unacked.Contains(id.Key) },
                 { "music", id.Music },
@@ -774,6 +1010,7 @@ namespace SoundBoard
             }
             else
             {
+                d["levelSupported"] = id.Tabs.Count == 0 || id.Tabs.Any(t => { BrowserConn c; return _conns.TryGetValue(t.Conn, out c) && c.Pauses; });
                 d["host"] = id.Host;
                 d["tabs"] = id.Tabs
                     .OrderByDescending(t => t.Audible)
@@ -786,6 +1023,7 @@ namespace SoundBoard
                         { "audible", t.Audible },
                         { "muted", t.Muted },
                         { "mutedByUs", t.MutedByUs },
+                        { "hold", t.Hold },
                         { "browser", t.Browser },
                     })
                     .ToList();
@@ -844,8 +1082,72 @@ namespace SoundBoard
                     _settingsDirty = true;
                     Log.Write("fades: out " + fadeOut + " ms, in " + fadeIn + " ms");
                     break;
+                case "setVolume":
+                    SetSourceVolume(key, Level.Clamp(Json.Num(msg, "value", double.NaN), -1));
+                    break;
+                case "setMaster":
+                    SetMaster(Level.Clamp(Json.Num(msg, "value", double.NaN), -1), Get(msg, "muted"));
+                    break;
             }
             _pushRequested = true;
+        }
+
+        private static bool? Get(Dictionary<string, object> msg, string key)
+        {
+            object v = Json.Get(msg, key);
+            return v is bool ? (bool?)(bool)v : null;
+        }
+
+        /// <summary>A source's own volume bar: an app's volume in Windows, or a site's level inside the browser.</summary>
+        private void SetSourceVolume(string key, double v)
+        {
+            Identity id;
+            if (v < 0 || key == null || !_ids.TryGetValue(key, out id)) return;
+            if (Passive) return;
+            if (id.Type == "app")
+            {
+                foreach (var s in _sessions.Values)
+                {
+                    if (s.Key != id.Key) continue;
+                    if (s.Saved >= 0)
+                    {
+                        s.Saved = (float)v;                 // mid-fade: the fade carries on from the new level
+                        s.LastApplied = -1f;
+                        if (s.Exe != null && _settings.SavedVolumes.ContainsKey(s.Exe)) { _settings.SavedVolumes[s.Exe] = v; _settingsDirty = true; }
+                    }
+                    else SetVolume(s, (float)v);
+                }
+                return;
+            }
+            if (id.Host == null) return;
+            if (v >= 1) _settings.SiteLevels.Remove(id.Host); else _settings.SiteLevels[id.Host] = v;
+            _settingsDirty = true;
+            SendLevels(null);
+        }
+
+        private void SetMaster(double v, bool? muted)
+        {
+            if (_endpoint == null || Passive) return;
+            try
+            {
+                if (v >= 0)
+                {
+                    _endpoint.SetMasterVolumeLevelScalar((float)v, ref EventContext);
+                    if (v > 0 && muted == null) _endpoint.SetMute(false, ref EventContext);   // dragging the bar up unmutes, like Windows' own
+                }
+                if (muted != null) _endpoint.SetMute(muted.Value, ref EventContext);
+            }
+            catch (Exception ex) { Log.Write("output volume: " + ex.Message); }
+        }
+
+        /// <summary>Tells connectors (one, or all) the levels set for sites. Each page applies its own as it loads.</summary>
+        private void SendLevels(BrowserConn only)
+        {
+            if (_server == null) return;
+            var levels = _settings.SiteLevels.ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+            string json = Json.Stringify(new Dictionary<string, object> { { "type", "levels" }, { "levels", levels } });
+            foreach (var c in _conns.Values)
+                if (c.Hello && c.Pauses && (only == null || c == only)) _server.Send(c.Id, json);
         }
 
         private void FocusSource(string key, string tabRef)
@@ -889,9 +1191,12 @@ namespace SoundBoard
                 case "hello":
                     c.Name = Json.Str(msg, "browser") ?? "Browser";
                     c.Exe = BrowserExe(c.Name);
+                    c.Version = Json.Str(msg, "version");
+                    c.Pauses = VersionAtLeast(c.Version, 0, 3);
                     c.Hello = true;
-                    Log.Write("browser connected: " + c.Name + " (" + (c.Exe ?? "unknown exe") + ")");
+                    Log.Write("browser connected: " + c.Name + " (" + (c.Exe ?? "unknown exe") + "), connector " + (c.Version ?? "?") + (c.Pauses ? "" : ", can only mute"));
                     _server.Send(connId, Json.Stringify(new Dictionary<string, object> { { "type", "welcome" }, { "app", "Sound Board" }, { "version", AppInfo.Version } }));
+                    SendLevels(c);
                     RebuildTabs();
                     break;
                 case "tabs":
@@ -921,10 +1226,32 @@ namespace SoundBoard
                     Muted = Json.Bool(d, "muted"),
                     MutedByUs = Json.Bool(d, "mutedByUs"),
                     Active = Json.Bool(d, "active"),
+                    Hold = HoldOf(Json.Str(d, "hold")),
                     Browser = c.Name,
                 });
             }
             return list;
+        }
+
+        private static string HoldOf(string s)
+        {
+            switch (s)
+            {
+                case "fading":
+                case "paused":
+                case "muted":
+                case "left":
+                    return s;
+                default:
+                    return null;
+            }
+        }
+
+        private static bool VersionAtLeast(string version, int major, int minor)
+        {
+            Version v;
+            if (string.IsNullOrEmpty(version) || !Version.TryParse(version, out v)) return false;
+            return v.Major > major || (v.Major == major && v.Minor >= minor);
         }
 
         private void RebuildTabs()

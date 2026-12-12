@@ -18,7 +18,7 @@ namespace SoundBoard
 
         public bool Onboarded;
         public bool Enabled = true;
-        public bool Pinned;
+        public bool Pinned;                     // "keep open": never shrinks to the chip (0.2's "pinned" meant always on top, so it is a new key)
         public bool TrayHintShown;
         public int X = int.MinValue, Y = int.MinValue;
         public int Height;                      // logical (96 dpi) pixels; 0 = default
@@ -32,6 +32,8 @@ namespace SoundBoard
         public HashSet<string> Unacked = new HashSet<string>();
         /// <summary>exe -> volume to put back if the app quit (or crashed) while it was ducked.</summary>
         public Dictionary<string, double> SavedVolumes = new Dictionary<string, double>();
+        /// <summary>site host -> the level the user set for it in the widget (missing = full). Apps keep theirs in Windows.</summary>
+        public Dictionary<string, double> SiteLevels = new Dictionary<string, double>();
 
         public static Settings Load(string path)
         {
@@ -43,7 +45,7 @@ namespace SoundBoard
                 if (d == null) return s;
                 s.Onboarded = Json.Bool(d, "onboarded");
                 s.Enabled = Json.Bool(d, "enabled", true);
-                s.Pinned = Json.Bool(d, "pinned");
+                s.Pinned = Json.Bool(d, "keepOpen");
                 s.TrayHintShown = Json.Bool(d, "trayHintShown");
                 if (Json.Get(d, "x") != null) s.X = (int)Json.Num(d, "x");
                 if (Json.Get(d, "y") != null) s.Y = (int)Json.Num(d, "y");
@@ -58,6 +60,13 @@ namespace SoundBoard
                 if (saved != null)
                     foreach (var kv in saved)
                         s.SavedVolumes[kv.Key] = Convert.ToDouble(kv.Value, CultureInfo.InvariantCulture);
+                var levels = Json.Get(d, "siteLevels") as Dictionary<string, object>;
+                if (levels != null)
+                    foreach (var kv in levels)
+                    {
+                        double v = Level.Clamp(Convert.ToDouble(kv.Value, CultureInfo.InvariantCulture), 1);
+                        if (v < 1) s.SiteLevels[kv.Key] = v;
+                    }
             }
             catch (Exception ex)
             {
@@ -77,7 +86,7 @@ namespace SoundBoard
                     {
                         { "onboarded", Onboarded },
                         { "enabled", Enabled },
-                        { "pinned", Pinned },
+                        { "keepOpen", Pinned },
                         { "trayHintShown", TrayHintShown },
                         { "height", Height },
                         { "backdrop", Backdrop },
@@ -87,6 +96,7 @@ namespace SoundBoard
                         { "exempt", Exempt.ToList() },
                         { "unacked", Unacked.ToList() },
                         { "savedVolumes", SavedVolumes.ToDictionary(kv => kv.Key, kv => (object)Math.Round(kv.Value, 4)) },
+                        { "siteLevels", SiteLevels.ToDictionary(kv => kv.Key, kv => (object)kv.Value) },
                     };
                     if (X != int.MinValue) d["x"] = X;
                     if (Y != int.MinValue) d["y"] = Y;

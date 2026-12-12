@@ -1,12 +1,14 @@
 import { Power, Puzzle, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Chip } from "@/components/Chip";
 import { ConnectSheet } from "@/components/ConnectSheet";
 import { FadeSheet } from "@/components/FadeSheet";
 import { Footer } from "@/components/Footer";
 import { Guide, NewNote } from "@/components/Guide";
+import { MasterBar } from "@/components/MasterBar";
 import { Rack } from "@/components/Rack";
 import { ResizeEdges } from "@/components/ResizeEdges";
-import { StatusStrip } from "@/components/StatusStrip";
+import { StatusStrip, statusOf } from "@/components/StatusStrip";
 import { TitleBar, type MenuItem } from "@/components/TitleBar";
 import { Welcome } from "@/components/Welcome";
 import { bridge, isHost } from "@/lib/bridge";
@@ -32,7 +34,7 @@ function EmptyRack({ guiding }: { guiding: boolean }) {
 }
 
 export default function App() {
-  const { state, env, history } = useEngine();
+  const { state, env, view, history } = useEngine();
   const [introDone, setIntroDone] = useState(false);
   const [step, setStep] = useState<"listen" | "arrange">("listen");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -62,6 +64,10 @@ export default function App() {
   }, []);
   const onBypass = useCallback((key: string, value: boolean) => send({ type: "setExempt", key, value }), []);
   const onFocus = useCallback((key: string, tab?: string) => send({ type: "focus", key, tab }), []);
+  const onVolume = useCallback((key: string, value: number) => send({ type: "setVolume", key, value }), []);
+  const onMaster = useCallback((value: number) => send({ type: "setMaster", value }), []);
+  const onMasterMute = useCallback((muted: boolean) => send({ type: "setMaster", muted }), []);
+  const onPower = useCallback((value: boolean) => send({ type: "setEnabled", value }), []);
   const openSheet = useCallback(() => setSheetOpen(true), []);
   const closeSheet = useCallback(() => setSheetOpen(false), []);
   const openFades = useCallback(() => setFadesOpen(true), []);
@@ -72,6 +78,13 @@ export default function App() {
   const welcome = !!state && !state.onboarded && !introDone;
   const guiding = !!state && !state.onboarded && introDone;
   const connected = (state?.browsers.length ?? 0) > 0;
+  const off = !!state && !state.enabled;
+
+  // Setting up (the intro, adding the connector) often means clicking into a browser: stay open meanwhile.
+  const holdOpen = !state || welcome || guiding || sheetOpen;
+  useEffect(() => {
+    send({ type: "holdOpen", value: holdOpen });
+  }, [holdOpen]);
 
   const menu: MenuItem[] = [
     { label: "Fade timing…", icon: SlidersHorizontal, onSelect: openFades },
@@ -88,11 +101,25 @@ export default function App() {
     { label: "Quit Sound Board", icon: Power, onSelect: () => send({ type: "quit" }), tone: "danger", divider: true },
   ];
 
+  const backdrop = isHost ? env?.backdrop || "acrylic" : "preview";
+
+  if (view === "chip") {
+    const tone = state ? statusOf(state, displays).tone : "listen";
+    return (
+      <div className="shell shell-chip" data-backdrop={backdrop}>
+        <Chip tone={tone} off={off} />
+      </div>
+    );
+  }
+
   return (
     <div
       className="shell"
-      data-backdrop={isHost ? env?.backdrop || "acrylic" : "preview"}
+      data-backdrop={backdrop}
+      data-view={view}
+      data-off={off || undefined}
       data-sheet={sheetOpen || fadesOpen ? "" : undefined}
+      onPointerDownCapture={() => send({ type: "touch" })}
     >
       <TitleBar
         pinned={pinned}
@@ -117,42 +144,44 @@ export default function App() {
         />
       ) : (
         <>
-          <StatusStrip state={state} displays={displays} onToggle={(value) => send({ type: "setEnabled", value })} />
-          {guiding ? (
-            <Guide
-              step={step}
-              count={sources.length}
-              connected={connected}
-              onNext={() => setStep("arrange")}
-              onBack={() => setStep("listen")}
-              onConnect={openSheet}
-              onDone={() => {
-                send({ type: "ackAll" });
-                send({ type: "onboarded", value: true });
-                setStep("listen");
-              }}
+          <StatusStrip state={state} displays={displays} onPower={onPower} />
+          <div className="dim-off flex min-h-0 flex-1 flex-col">
+            {guiding ? (
+              <Guide
+                step={step}
+                count={sources.length}
+                connected={connected}
+                onNext={() => setStep("arrange")}
+                onBack={() => setStep("listen")}
+                onConnect={openSheet}
+                onDone={() => {
+                  send({ type: "ackAll" });
+                  send({ type: "onboarded", value: true });
+                  setStep("listen");
+                }}
+              />
+            ) : (
+              <NewNote sources={sources} displays={displays} onAck={() => send({ type: "ackAll" })} />
+            )}
+            <Rack
+              sources={sources}
+              displays={displays}
+              history={history}
+              empty={<EmptyRack guiding={guiding} />}
+              top={<MasterBar master={state.master} onVolume={onMaster} onMute={onMasterMute} />}
+              onReorder={onReorder}
+              onBypass={onBypass}
+              onFocus={onFocus}
+              onVolume={onVolume}
             />
-          ) : (
-            <NewNote sources={sources} displays={displays} onAck={() => send({ type: "ackAll" })} />
-          )}
-          <Rack
-            sources={sources}
-            displays={displays}
-            leader={state.leader}
-            enabled={state.enabled}
-            history={history}
-            empty={<EmptyRack guiding={guiding} />}
-            onReorder={onReorder}
-            onBypass={onBypass}
-            onFocus={onFocus}
-          />
-          <Footer
-            browsers={state.browsers}
-            fadeOutMs={state.fadeOutMs ?? FADE_DEFAULTS.fadeOutMs}
-            fadeInMs={state.fadeInMs ?? FADE_DEFAULTS.fadeInMs}
-            onConnect={openSheet}
-            onFades={openFades}
-          />
+            <Footer
+              browsers={state.browsers}
+              fadeOutMs={state.fadeOutMs ?? FADE_DEFAULTS.fadeOutMs}
+              fadeInMs={state.fadeInMs ?? FADE_DEFAULTS.fadeInMs}
+              onConnect={openSheet}
+              onFades={openFades}
+            />
+          </div>
         </>
       )}
       </div>

@@ -47,6 +47,7 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
   const path = env?.extensionPath ?? "";
   const connected = browsers.length > 0;
   const tabs = browsers.reduce((n, b) => n + b.tabs, 0);
+  const outdated = browsers.filter((b) => b.outdated);
 
   useEffect(() => {
     if (!open) return;
@@ -75,13 +76,21 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
             <h2 className="font-display text-[17px] font-semibold leading-tight tracking-[-0.015em]">Give every tab its own slot</h2>
             <p className="mt-1.5 text-[12px] leading-[1.45] text-ink/60">
               Right now your browser counts as one source. With the connector, each tab that plays sound gets its own place in the
-              rack, named after what's playing.
+              rack, named after what's playing, and only that tab is paused.
             </p>
           </div>
           <button className="icon-btn -mr-1.5 -mt-1 flex-none" aria-label="Close" onClick={onClose}>
             <X className="size-4" />
           </button>
         </div>
+
+        {outdated.length > 0 && (
+          <div className="mt-3 rounded-[10px] bg-signal/[0.09] px-3 py-2 text-[12px] leading-snug text-ink/75 shadow-[inset_0_0_0_1px_rgb(var(--signal)/0.22)]">
+            <span className="font-semibold text-ink">The connector in {outdated.map((b) => b.name).join(" and ")} is out of date.</span> It
+            can only mute tabs. Open the extensions page below and press the reload arrow on Sound Board Connector, so it can pause
+            them instead.
+          </div>
+        )}
 
         <div className="mt-3.5 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Browser">
           {installed.map((b) => (

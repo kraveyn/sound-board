@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
-import type { EngineState, HostEnv } from "./types";
+import type { EngineState, HostEnv, ViewChange } from "./types";
+
+/** full: the widget. leaving: fading out before the window shrinks. chip: the small chip. entering: the window is growing back. */
+export type View = "full" | "leaving" | "chip" | "entering";
+
+function viewOf(v: Pick<ViewChange, "collapsed" | "settled">): View {
+  if (v.collapsed) return v.settled ? "chip" : "leaving";
+  return v.settled ? "full" : "entering";
+}
 
 const HISTORY = 5;
 
@@ -15,6 +23,7 @@ export function meterLevel(peak: number) {
 export function useEngine() {
   const [state, setState] = useState<EngineState | null>(null);
   const [env, setEnv] = useState<HostEnv | null>(null);
+  const [view, setView] = useState<View>("full");
   // the last few meter readings for each source, oldest first
   const history = useRef(new Map<string, number[]>());
 
@@ -37,11 +46,14 @@ export function useEngine() {
         setState(msg);
       } else if (msg.type === "env") {
         setEnv(msg);
+        if (msg.collapsed !== undefined) setView(viewOf({ collapsed: msg.collapsed, settled: true }));
+      } else if (msg.type === "view") {
+        setView(viewOf(msg));
       }
     });
     bridge.send({ type: "ready" });
     return off;
   }, []);
 
-  return { state, env, history: history.current };
+  return { state, env, view, history: history.current };
 }

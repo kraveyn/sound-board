@@ -1,7 +1,6 @@
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ArrowUp } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { shortLabel, type Display } from "@/lib/naming";
 import type { Source } from "@/lib/types";
@@ -11,19 +10,19 @@ import type { Tone } from "./SourceIcon";
 interface Props {
   sources: Source[]; // top first
   displays: Map<string, Display>;
-  leader: string | null;
-  enabled: boolean;
   history: Map<string, number[]>;
   empty: React.ReactNode;
   onReorder: (keys: string[]) => void;
   onBypass: (key: string, value: boolean) => void;
   onFocus: (key: string, tab?: string) => void;
+  onVolume: (key: string, value: number) => void;
+  top?: React.ReactNode; // shown above the units: the bar for all sound
 }
 
 const FLAT = [0, 0, 0, 0, 0];
 
-function toneOf(s: Source, leader: string | null, enabled: boolean): Tone {
-  if (enabled && s.key === leader) return "lead";
+// No source "wins" here: whatever plays is live, whatever waits for the one above is held.
+function toneOf(s: Source): Tone {
   if (s.ducked) return "duck";
   if (s.playing) return "live";
   return "idle";
@@ -31,7 +30,7 @@ function toneOf(s: Source, leader: string | null, enabled: boolean): Tone {
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-export function Rack({ sources, displays, leader, enabled, history, empty, onReorder, onBypass, onFocus }: Props) {
+export function Rack({ sources, displays, history, empty, onReorder, onBypass, onFocus, onVolume, top }: Props) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -80,13 +79,7 @@ export function Rack({ sources, displays, leader, enabled, history, empty, onReo
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-none items-center justify-between px-4 pb-2">
-        <span className="eyebrow">Rack</span>
-        <span className="flex items-center gap-1 text-[10.5px] font-medium text-ink/40">
-          <ArrowUp className="size-3" />
-          Higher wins
-        </span>
-      </div>
+      {top}
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-3 pl-3 pr-[2px] [scrollbar-gutter:stable]">
         {sources.length === 0 ? (
@@ -112,11 +105,12 @@ export function Rack({ sources, displays, leader, enabled, history, empty, onReo
                       source={s}
                       display={display}
                       index={i}
-                      tone={toneOf(s, leader, enabled)}
+                      tone={toneOf(s)}
                       history={history.get(s.key) ?? FLAT}
                       duckedByLabel={by ? shortLabel(by) : undefined}
                       onBypass={(v) => onBypass(s.key, v)}
                       onFocus={() => onFocus(s.key, display.tab?.id)}
+                      onVolume={(v) => onVolume(s.key, v)}
                     />
                   );
                 })}

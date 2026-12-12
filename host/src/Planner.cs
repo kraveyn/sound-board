@@ -120,6 +120,143 @@ namespace SoundBoard
         }
     }
 
+    /// <summary>What Sound Board is doing to one app that sits below the one playing.</summary>
+    internal enum Hold
+    {
+        None,      // nothing: plays at its own volume (or is fading back up to it)
+        Fading,    // turning down, about to be paused
+        Pausing,   // asked to pause, waiting to see it stop
+        Paused,    // paused by Sound Board; its own volume is already back where it was
+        Lowered,   // it can't be paused, so it is turned all the way down instead
+        Left,      // it wasn't playing when this started, or someone pressed play on it since: not ours to touch
+    }
+
+    internal struct HoldInput
+    {
+        public bool Duck;          // the planner wants it quiet
+        public bool CanPause;      // a media control that can pause it is there
+        public bool MediaPlaying;  // ...and says it is playing
+        public bool MediaPaused;   // ...and says it is paused
+        public double Gain;        // how far its fade has gone: 1 = untouched, 0 = silent
+        public double InModeMs;    // how long it has been in its current state
+        public double SoundingMs;  // how long it has been making sound without a break; 0 = silent right now
+    }
+
+    internal struct HoldStep
+    {
+        public Hold Mode;
+        public double Target;      // where its fade should head: 0 or 1
+        public bool Pause, Play;   // send these to its media control
+        public bool Restore;       // put its own volume straight back (it is paused, so nobody hears it)
+        public bool FromSilence;   // it was paused at full volume: drop to 0 before playing, then fade up
+
+        public static HoldStep To(Hold mode, double target) { return new HoldStep { Mode = mode, Target = target }; }
+    }
+
+    /// <summary>
+    /// Pause whatever can be paused, turn down whatever can't. An app that is playing when something higher starts
+    /// fades out, then gets paused through Windows' media controls, and its volume goes back to where it was. When the
+    /// higher one stops it is played again and fades back in. Only what Sound Board paused is ever resumed: an app that
+    /// was already quiet, or that someone presses play on in the meantime, is left alone.
+    /// </summary>
+    internal static class HoldLogic
+    {
+        public const double PauseTimeoutMs = 2500;  // a pause that hasn't happened by now isn't going to: turn it down instead
+        public const double LeakMs = 800;           // "paused" yet still making sound this long: turn it down instead
+
+        public static HoldStep Next(Hold mode, HoldInput i)
+        {
+            switch (mode)
+            {
+                case Hold.None:
+                    if (!i.Duck) return HoldStep.To(Hold.None, 1);
+                    if (i.CanPause && i.MediaPlaying) return HoldStep.To(Hold.Fading, 0);
+                    if (i.CanPause && i.SoundingMs <= 0) return HoldStep.To(Hold.Left, 1);   // a player that is quiet: leave it be
+                    return HoldStep.To(Hold.Lowered, 0);                                    // no way to pause it
+
+                case Hold.Fading:
+                    if (!i.Duck) return HoldStep.To(Hold.None, 1);                           // back up from wherever it got to
+                    if (i.MediaPaused) { var left = HoldStep.To(Hold.Left, 1); left.Restore = true; return left; }  // paused by hand on the way down
+                    if (!i.CanPause) return HoldStep.To(Hold.Lowered, 0);
+                    if (i.Gain <= 0) { var p = HoldStep.To(Hold.Pausing, 0); p.Pause = true; return p; }
+                    return HoldStep.To(Hold.Fading, 0);
+
+                case Hold.Pausing:
+                    if (!i.Duck) { var back = HoldStep.To(Hold.None, 1); back.Play = true; return back; }   // in case the pause lands late
+                    if (i.MediaPaused) { var paused = HoldStep.To(Hold.Paused, 1); paused.Restore = true; return paused; }
+                    if (i.InModeMs >= PauseTimeoutMs) return HoldStep.To(Hold.Lowered, 0);
+                    return HoldStep.To(Hold.Pausing, 0);
+
+                case Hold.Paused:
+                    if (!i.Duck)
+                    {
+                        var resume = HoldStep.To(Hold.None, 1);
+                        if (!i.MediaPlaying) { resume.Play = true; resume.FromSilence = true; }   // a player that went away just ignores it
+                        return resume;
+                    }
+                    if (i.MediaPlaying) return HoldStep.To(Hold.Left, 1);                    // someone pressed play: theirs now
+                    if (i.SoundingMs >= LeakMs) return HoldStep.To(Hold.Lowered, 0);         // says paused, still plays
+                    return HoldStep.To(Hold.Paused, 1);
+
+                case Hold.Lowered:
+                    return !i.Duck ? HoldStep.To(Hold.None, 1) : HoldStep.To(Hold.Lowered, 0);
+
+                default: // Left
+                    return !i.Duck ? HoldStep.To(Hold.None, 1) : HoldStep.To(Hold.Left, 1);
+            }
+        }
+
+        /// <summary>Whether a held app should be counted as playing once it is let go (so the ones below it stay down).</summary>
+        public static bool WillPlayWhenReleased(Hold mode, bool streamRunning)
+        {
+            switch (mode)
+            {
+                case Hold.Fading:
+                case Hold.Pausing:
+                case Hold.Paused:
+                    return true;
+                case Hold.Lowered:
+                    return streamRunning;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    /// <summary>Matches a Windows media session (by the app id Windows gives it) to an app in the rack.</summary>
+    internal static class MediaMatch
+    {
+        /// <param name="appId">the session's app id: "Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", ...</param>
+        /// <param name="resolvedExe">the exe that app id was traced to, or null when it couldn't be</param>
+        /// <param name="exe">the rack app's exe, such as "spotify.exe"</param>
+        public static bool Matches(string appId, string resolvedExe, string exe)
+        {
+            if (string.IsNullOrEmpty(exe) || string.IsNullOrEmpty(appId)) return false;
+            if (!string.IsNullOrEmpty(resolvedExe)) return string.Equals(resolvedExe, exe, StringComparison.OrdinalIgnoreCase);
+            string stem = exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exe.Substring(0, exe.Length - 4) : exe;
+            if (stem.Length < 4) return false;                       // too short to tell apart safely
+            return appId.IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>The exe an app id names outright, such as "Spotify.exe", or null.</summary>
+        public static string ExeIn(string appId)
+        {
+            if (string.IsNullOrEmpty(appId) || !appId.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return null;
+            int slash = Math.Max(appId.LastIndexOf('\\'), appId.LastIndexOf('/'));
+            return appId.Substring(slash + 1).ToLowerInvariant();
+        }
+    }
+
+    /// <summary>Volume levels the user sets: 0..1, kept to two decimals.</summary>
+    internal static class Level
+    {
+        public static double Clamp(double v, double fallback)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) return fallback;
+            return Math.Round(Math.Max(0, Math.Min(1, v)), 2);
+        }
+    }
+
     internal static class Keys
     {
         public static string ForApp(string exe) { return "app:" + (exe ?? "").ToLowerInvariant(); }

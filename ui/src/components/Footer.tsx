@@ -21,9 +21,21 @@ interface Props {
 
 export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Props) {
   const connected = browsers.length > 0;
+  const outdated = browsers.filter((b) => b.outdated);
   return (
     <footer className="flex h-9 flex-none items-center gap-2 border-t border-ink/[0.06] px-4 text-[11px] text-ink/45">
-      {connected ? (
+      {outdated.length > 0 ? (
+        <button
+          onClick={onConnect}
+          className="flex min-w-0 items-center gap-2 hover:text-ink/80"
+          title="This connector is from an older Sound Board: it can only mute tabs. Reload it to let it pause them."
+        >
+          <span className="size-1.5 flex-none rounded-full bg-signal shadow-[0_0_8px_rgb(var(--signal)/0.7)]" />
+          <span className="truncate">
+            <span className="font-semibold text-signal">Reload the connector</span> in {outdated.map((b) => b.name).join(" and ")}
+          </span>
+        </button>
+      ) : connected ? (
         <button onClick={onConnect} className="flex min-w-0 items-center gap-2 hover:text-ink/75" title="Browser connector">
           <span className="size-1.5 flex-none rounded-full bg-live shadow-[0_0_8px_rgb(var(--live)/0.7)]" />
           <span className="truncate">

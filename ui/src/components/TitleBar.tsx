@@ -1,4 +1,4 @@
-import { Ellipsis, Pin, X, type LucideIcon } from "lucide-react";
+import { EllipsisVertical, Pin, X, type LucideIcon } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { bridge, isHost } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
@@ -32,11 +32,14 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onBlur = () => setOpen(false); // another app was clicked
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
     return () => {
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
     };
   }, [open]);
 
@@ -50,16 +53,20 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
 
   return (
     <header onMouseDown={startDrag} className="relative z-30 flex h-10 flex-none items-center gap-2 pl-3.5 pr-1.5">
-      <Logo className="size-4 flex-none" />
-      <span className="font-display text-[12.5px] font-semibold tracking-[-0.005em] text-ink/90">Sound Board</span>
+      <Logo className="dim-off size-4 flex-none" />
+      <span className="dim-off font-display text-[12.5px] font-semibold tracking-[-0.005em] text-ink/90">Sound Board</span>
 
       <div className="ml-auto flex items-center gap-0.5">
         <button
           className="icon-btn"
           data-on={pinned}
           aria-pressed={pinned}
-          aria-label={pinned ? "Unpin" : "Pin on top"}
-          title={pinned ? "Pinned above other windows. Click to unpin." : "Pin above other windows"}
+          aria-label="Keep open"
+          title={
+            pinned
+              ? "Kept open: it stays full size when you click another app. Click to let it shrink to its chip again."
+              : "Keep open: stay full size when you click another app"
+          }
           onClick={onPin}
         >
           <Pin className={cn("size-[15px] transition-transform", pinned && "-rotate-45 fill-current")} />
@@ -67,7 +74,7 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
 
         <div ref={menuRef} className="relative" data-no-drag>
           <button className="icon-btn" aria-haspopup="menu" aria-expanded={open} aria-label="More" title="More" onClick={() => setOpen((o) => !o)}>
-            <Ellipsis className="size-4" />
+            <EllipsisVertical className="size-4" />
           </button>
           {open && (
             <div role="menu" className="menu absolute right-0 top-[34px] w-[212px] rounded-[10px] p-1 animate-in fade-in zoom-in-95 slide-in-from-top-1 duration-150">

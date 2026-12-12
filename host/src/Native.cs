@@ -89,7 +89,49 @@ namespace SoundBoard
             catch { return 0; }
         }
 
-        public const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020;
+        public const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_SHOWWINDOW = 0x0040;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHQueryUserNotificationState(out int state);
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int key);
+
+        /// <summary>
+        /// True while something is running full screen (a game, a video, a presentation), when a window that
+        /// stays on top would sit over it.
+        /// </summary>
+        public static bool FullScreenAppRunning(IntPtr self)
+        {
+            try
+            {
+                int state;
+                // 2 busy (full screen), 3 Direct3D full screen, 4 presentation mode
+                if (SHQueryUserNotificationState(out state) == 0 && state >= 2 && state <= 4) return true;
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == self) return false;
+                var cls = new StringBuilder(64);
+                GetClassName(fg, cls, cls.Capacity);
+                string c = cls.ToString();
+                if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return false;   // the desktop and taskbar
+                RECT r;
+                if (!GetWindowRect(fg, out r)) return false;
+                var screen = System.Windows.Forms.Screen.FromHandle(fg).Bounds;
+                return r.Left <= screen.Left && r.Top <= screen.Top && r.Right >= screen.Right && r.Bottom >= screen.Bottom;
+            }
+            catch { return false; }
+        }
 
         // Dark context menus for the tray icon (uxtheme ordinals 135/136, used by Explorer itself).
         [DllImport("uxtheme.dll", EntryPoint = "#135")]

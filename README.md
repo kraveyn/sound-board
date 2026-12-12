@@ -1,13 +1,14 @@
 # Sound Board
 
-A small see-through widget for Windows that lets the right sound win. Everything that makes sound
-lines up in a rack. When something higher in the rack starts playing, everything below it fades to
-silence, then fades back to where it was when it stops.
+A small see-through widget for Windows that plays one sound at a time. Everything that makes sound
+lines up in a rack. When something starts playing, whatever is below it in the rack fades out and
+**pauses**, then plays again from where it stopped once the sound above it ends. What can't be paused
+is muted instead.
 
 Example: Spotify plays all day at the bottom of the rack. An Instagram reel starts in your browser,
-Spotify fades out. The reel ends, Spotify fades back in.
+Spotify fades out and pauses. The reel ends, Spotify plays again and fades back in.
 
-![Welcome](screenshots/1-welcome.png) ![A higher source fades the one below it](screenshots/2-faded.png) ![Two browser tabs as two sources](screenshots/3-tabs.png) ![Fade timing](screenshots/4-fade-timing.png)
+![Welcome](screenshots/1-welcome.png) ![YouTube plays, Spotify waits paused](screenshots/2-paused.png) ![The widget shrunk to its chip](screenshots/3-chip.png) ![Fade timing](screenshots/4-fade-timing.png)
 
 ## Run it
 
@@ -19,53 +20,72 @@ WebView2 Runtime, which Windows 11 already has.
 3. **Rack**: it arranges itself. Music goes to the bottom, everything else lands on top.
 4. **Arrange**: drag the units into the order you want, then press *Looks good*.
 
-The **×** button hides the widget to the tray; it keeps working there. Right-click the tray icon for
-*Open*, *Auto-fade*, *Start with Windows* and *Quit*. Quitting puts every volume back.
+## The widget
+
+- **Always in front, out of the way.** The widget stays above other windows. Click any other app and
+  it fades and shrinks into a small *Sound Board* chip, at the widget's corner nearest the edge of the
+  screen. Rest the pointer on the chip and it opens to its full size again; move away and it shrinks
+  back. Click inside it (or click the chip) and it stays open until you click somewhere else. Drag the
+  chip to move it. The chip hides itself while a full-screen app or game runs.
+- **Pin** (top right): keeps the widget open at full size when you click another app.
+- **ⓧ on the chip** or **×** on the widget: takes it off the screen. Sound Board keeps working in the
+  tray; click the tray icon to bring it back.
+- **Power** (the round button next to the status): turns Sound Board off without quitting. Anything it
+  paused plays again, and the widget looks faded until you turn it back on.
+- **All sound** (the bar at the top of the rack): Windows' own master volume. The speaker button mutes.
+- **Each source's bar**: that app's own volume in Windows, or that site's volume in your browser.
+- **⋮** (top right): *Fade timing…*, *Split browser tabs…*, *Replay the intro*, *Quit Sound Board*.
+
+Right-click the tray icon for *Open Sound Board*, *Power on*, *Start with Windows* and *Quit*.
+Quitting plays everything it paused again and puts every volume back.
 
 ## How the rack decides
 
-- **Top wins.** Going down from the top, the first source that is playing wins, and every source
-  under it fades out to 0 (in 0.3 s unless you change it, see *Fade timing*).
-- **Coming back.** When the winner goes quiet (after a short hold: 1.5 s for apps, 0.5 s for tabs),
-  everything below fades back in (1 s unless you change it) to exactly the volume it had before.
+- **The rack is the order.** Going down from the top, the first source that is playing keeps playing,
+  and every source under it fades out (0.3 s unless you change it, see *Fade timing*) and pauses.
+- **Coming back.** When it goes quiet (after a short hold: 1.5 s for apps, 0.5 s for tabs), what was
+  paused plays again and fades back in (1 s unless you change it) to the volume it had.
+- **Pause when possible, mute when not.** Apps are paused through Windows' media controls, the same
+  ones your keyboard's media keys use (Spotify, browsers, most music and video players). An app without
+  them (a call in Discord, a game) is turned down to silence instead and back up afterwards. If an app
+  ignores the pause, it is turned down too. Browser tabs are paused by the connector below; sound a page
+  makes some other way (some games) is muted.
+- **You stay in charge.** Something that was already paused when the sound above started is left alone,
+  and if you press play on a paused source yourself, Sound Board lets it play.
 - **New sources** are marked *New*: music apps and music sites go to the bottom, anything else to the top.
-- **Bypass** (the shield on a unit, on hover): that source never fades, and never fades anything else.
-- The **Auto** switch turns fading off without quitting.
+- **Bypass** (the shield on a unit, on hover): that source is never paused and never pauses anything else.
 
 ## Fade timing
 
-Pick how fast things go quiet and how gently they come back: click the little curve at the bottom
-right of the widget (it shows the current times, like `0.3s · 1s`), or **···** then *Fade timing…*.
+Pick how fast things go quiet before they pause, and how gently they come back: click the little curve
+at the bottom right of the widget (it shows the current times, like `0.3s · 1s`), or **⋮** then
+*Fade timing…*.
 
-- **Fade out** (when something higher starts): instant to 3 s, 0.3 s to start with.
-- **Fade in** (after it stops): instant to 5 s, 1 s to start with.
+- **Fade out** (before it pauses): instant to 3 s, 0.3 s to start with.
+- **Fade in** (as it plays again): instant to 5 s, 1 s to start with.
 - **Presets**: *Snappy* (0.1 s out, 0.4 s in), *Smooth* (0.3 s, 1 s) and *Gentle* (0.8 s, 3 s).
 
-The picture in the sheet follows your times. Changes apply right away and are kept in
-`dist\data\settings.json` (`fadeOutMs`, `fadeInMs`, in milliseconds). Both fades follow a curve that
-sounds even to the ear rather than a straight line.
-
-Apps fade on their Windows volume. Browser tabs fade too when the connector below is installed: it
-turns the page's own video and audio down, mutes the tab while it waits, and sets the page's volume
-back, so nothing changes in the page for you. Sound a page makes some other way (some games) can't be
-turned down gradually, so it is simply muted at the end of the fade out. Without the connector, the
-whole browser is one source and fades like an app.
+Changes apply right away and are kept in `dist\data\settings.json` (`fadeOutMs`, `fadeInMs`, in
+milliseconds). Both fades follow a curve that sounds even to the ear rather than a straight line.
 
 ## Split browser tabs (recommended)
 
-Without the connector, a browser is one source. With it, each tab that plays sound becomes its own
-source, named after the site and what is playing (Instagram · Reel, YouTube · Short, and so on).
+Without the connector, a browser is one source, paused through Windows' media controls like an app.
+With it, each tab that plays sound becomes its own source, named after the site and what is playing
+(Instagram · Reel, YouTube · Short, and so on), and only that tab is paused.
 
 Opera GX: open `opera://extensions`, turn on **Developer mode**, click **Load unpacked** and pick
 `dist\browser-extension`. Chrome, Edge and Brave work the same way (`chrome://extensions`,
 `edge://extensions`, `brave://extensions`). The widget's *Split tabs* sheet has buttons for each step.
 
-The connector only talks to the widget on this PC (127.0.0.1, ports 47731 to 47734). Tabs of the same
-site share one slot. Firefox isn't supported yet.
+**Updating from 0.1 or 0.2:** press the reload arrow on the connector's card on the extensions page,
+then reload the tabs that were already open. Until then the widget says the connector is out of date,
+and tabs are muted instead of paused.
 
-The connector asks to *read and change data on all websites*. It uses that only to turn a page's video
-and audio down and back up during a fade. Updating from 0.1: press the reload arrow on the connector's
-card on the extensions page.
+The connector only talks to the widget on this PC (127.0.0.1, ports 47731 to 47734). Tabs of the same
+site share one slot. Firefox isn't supported yet. It asks to *read and change data on all websites*,
+which it uses only to fade, pause and play a page's own video and audio, and to set a site's volume.
+A site's volume bar works on its video and audio; sound a page makes another way isn't covered.
 
 ## Rebuild
 
@@ -85,7 +105,7 @@ again to use the new build; the next build deletes the old copy.
 
 | Folder | What it is |
 | --- | --- |
-| `host\` | The Windows app in C#: window, tray, audio engine (Windows audio sessions), connector server |
+| `host\` | The Windows app in C#: window, tray, audio engine (Windows audio sessions and media controls), connector server |
 | `ui\` | The widget's screens: React, Tailwind and shadcn/ui, bundled into one `dist\ui\index.html` |
 | `browser-extension\` | The per-tab connector (Manifest V3) |
 | `tools\` | Icon generator and a listen-only probe that prints what the engine hears |
@@ -98,18 +118,23 @@ again to use the new build; the next build deletes the old copy.
   windows have focus.
 - `SOUNDBOARD_DEVTOOLS=1` turns on the web inspector for the widget.
 - `SoundBoard.exe --hidden` starts in the tray (that's what *Start with Windows* uses).
+- For development: `SOUNDBOARD_SANDBOX=1` runs a watch-only copy next to the real one (it never pauses,
+  turns down or changes a volume, and doesn't talk to the connector); `SOUNDBOARD_TRACE=1` logs what the
+  shrink-and-open logic sees.
 
 ## Checked on this laptop (Windows 11, build 26300)
 
-- 39 automated checks of the ranking and fade rules pass (`build.ps1` runs them), including fade
-  lengths, turning a fade around halfway, and the allowed range of times.
-- Two quiet test tones: the newer one landed on top and the older one went to volume 0, then back to
-  its old volume once the top one stopped.
-- The connector in a throwaway Brave profile: two tabs showed up as two sources, and the lower tab was
-  turned down while the upper one played.
-- Tab fades (0.2), with a 2 s fade out and a 3 s fade in, measured in the page: its volume went from
-  0.8 to 0 in 2 s, the tab was muted and the page's volume set back to 0.8, then it came back up over
-  3 s. A fade out turned around halfway went back up from where it was, without muting.
-- The *Fade timing* sheet in the browser preview: the sliders, presets, the curve, the button at the
-  bottom and the menu item.
-- The window stays frosted and see-through while it isn't focused.
+- 68 automated checks of the ranking, pause and fade rules pass (`build.ps1` runs them).
+- Windows' media controls, against a throwaway Brave playing silence: pause and play both went through,
+  the page's own play and pause handlers ran, and a play sent while quitting still arrived.
+- The 0.3 connector in a throwaway Brave with silent pages, driven by a stand-in widget on a spare port:
+  a web player faded out, paused through its own handlers, then played again fading in; a page with
+  only Web Audio was muted and unmuted; a page with both was paused, then muted 2.6 s later because it
+  still made sound, then unmuted and played again; a site at 50% halved its real volumes while the page
+  still saw its own, and a new tab of that site started at 50%; when the widget went away, the connector
+  played the paused tab again by itself.
+- The real window (a watch-only copy): it shrank to its chip when another window took focus, opened on
+  hover without taking focus, shrank again 0.45 s after the pointer left, and stayed open after a click
+  inside it until another window was clicked.
+- The browser preview: the master and source bars, the power button and its faded look, the vertical
+  menu, the chip, and the welcome and guide wording.

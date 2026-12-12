@@ -1,7 +1,7 @@
 // A stand-in for the Windows host, used when the UI runs in an ordinary browser (the preview).
-// It simulates a few sources and runs the same ducking rules as host/src/Planner.cs.
+// It simulates a few sources and runs the same rules as host/src/Planner.cs: the ones below something playing fade out and pause.
 import { FADE_DEFAULTS, FADE_IN_MAX, FADE_OUT_MAX, fadeStep } from "./fades";
-import type { EngineState, HostEnv, HostMessage, Source, Tab, UiMessage } from "./types";
+import type { EngineState, Hold, HostEnv, HostMessage, MasterVolume, Source, Tab, UiMessage } from "./types";
 import { clamp } from "./utils";
 
 type Listener = (msg: HostMessage) => void;
@@ -102,9 +102,15 @@ export class MockHost {
   private pingUntil = 0;
   private lastPush = 0;
   private timer: number | undefined;
+  private volumes = new Map<string, number>(); // each source's own level
+  private master: MasterVolume = { volume: 0.72, muted: false };
+  private holdOpen = false;
+  private viewTimer: number | undefined;
+  /** The preview window is shrunk to its chip. */
+  collapsed = false;
   private env: HostEnv = {
     type: "env",
-    version: "0.2.0",
+    version: "0.3.0",
     extensionPath: "C:\\Sound Board\\browser-extension",
     defaultBrowser: "Opera GX",
     installedBrowsers: [
@@ -113,6 +119,7 @@ export class MockHost {
       { name: "Microsoft Edge", exe: "msedge.exe", extensionsUrl: "edge://extensions" },
     ],
     pinned: false,
+    collapsed: false,
     host: "preview",
     backdrop: "acrylic",
   };
@@ -141,6 +148,22 @@ export class MockHost {
   }
 
   // ---- controls for the preview panel -----------------------------------------------------
+  /** Stands in for clicking another app: the widget shrinks to its chip, unless it is kept open. */
+  get canCollapse() {
+    return !this.collapsed && !this.env.pinned && !this.holdOpen;
+  }
+  collapse() {
+    if (!this.canCollapse) return false;
+    this.setView(true);
+    return true;
+  }
+  private setView(collapsed: boolean) {
+    this.collapsed = collapsed;
+    window.clearTimeout(this.viewTimer);
+    this.emit({ type: "view", collapsed, settled: false });
+    // the window animates to its new size meanwhile (PreviewStage)
+    this.viewTimer = window.setTimeout(() => this.emit({ type: "view", collapsed, settled: true }), collapsed ? 340 : 220);
+  }
   /** Called when the welcome screen is passed, so the preview's sources show up one by one. */
   startIntro() {
     if (this.introAt === Number.POSITIVE_INFINITY) this.introAt = this.t;
@@ -204,10 +227,27 @@ export class MockHost {
       case "pin":
         this.env = { ...this.env, pinned: msg.value };
         this.emit(this.env);
-        this.notice(msg.value ? "Pinned: stays above other windows" : "Unpinned");
+        this.notice(msg.value ? "Kept open: it won't shrink when you click another app" : "It shrinks to its chip when you click another app");
         break;
       case "hide":
-        this.notice("On Windows this tucks the widget into the tray");
+        this.notice("On Windows this tucks it into the tray, where it keeps working");
+        if (this.collapsed) this.setView(false);
+        break;
+      case "expand":
+        if (this.collapsed) this.setView(false);
+        break;
+      case "holdOpen":
+        this.holdOpen = msg.value;
+        break;
+      case "touch":
+        break;
+      case "setVolume":
+        if (msg.value >= 0.995) this.volumes.delete(msg.key);
+        else this.volumes.set(msg.key, clamp(msg.value, 0, 1));
+        break;
+      case "setMaster":
+        if (typeof msg.value === "number") this.master = { volume: clamp(msg.value, 0, 1), muted: msg.value > 0 ? false : this.master.muted };
+        if (typeof msg.muted === "boolean") this.master = { ...this.master, muted: msg.muted };
         break;
       case "quit":
         this.notice("On Windows this quits Sound Board and puts every volume back");
@@ -277,15 +317,16 @@ export class MockHost {
 
     for (const s of this.sims) {
       s.wants = this.wantsSound(s, t);
-      const src = s.wants ? envelope(s.voice, t, s.seed) : 0;
+      const own = this.volumes.get(s.key) ?? 1;
+      const src = s.wants ? envelope(s.voice, t, s.seed) * own * own : 0;
       let raw: number;
       let heard: boolean;
       if (s.type === "app") {
         raw = src * s.gain * s.gain; // the meter reads after the session volume
         heard = raw > THRESHOLD;
       } else {
-        heard = s.wants; // a tab stays "audible" while muted
-        raw = s.wants ? src * s.gain * s.gain : 0; // the connector turns the page down, then mutes it
+        heard = s.wants && !(s.ducked && s.gain <= 0.001); // paused: not audible any more
+        raw = s.wants ? src * s.gain * s.gain : 0; // the connector turns the page down, then pauses it
       }
       if (heard) {
         s.lastHeard = t;
@@ -340,6 +381,13 @@ export class MockHost {
     if (t - this.lastPush >= 100) this.push();
   }
 
+  /** Like the host: what's playing below fades out and is paused; Discord has no media controls, so it is muted. */
+  private holdOf(s: Sim): Hold | null {
+    if (!s.ducked || !s.wants) return null;
+    if (s.gain > 0.001) return "fading";
+    return s.key === "app:discord.exe" ? "muted" : "paused";
+  }
+
   private describe(s: Sim): Source {
     const base: Source = {
       key: s.key,
@@ -350,6 +398,8 @@ export class MockHost {
       ducked: s.ducked,
       duckedBy: s.duckedBy,
       gain: Math.round(s.gain * 1000) / 1000,
+      hold: this.holdOf(s),
+      volume: this.volumes.get(s.key) ?? 1,
       exempt: this.exempt.has(s.key),
       isNew: this.unacked.has(s.key),
       music: s.music,
@@ -362,11 +412,12 @@ export class MockHost {
       url: s.tab!.url,
       favicon: "",
       audible: s.wants,
-      muted: s.ducked && s.gain === 0,
-      mutedByUs: s.ducked && s.gain === 0,
+      muted: false,
+      mutedByUs: false,
+      hold: this.holdOf(s),
       browser: "Opera GX",
     };
-    return { ...base, host: s.host, tabs: [tab] };
+    return { ...base, host: s.host, tabs: [tab], levelSupported: true };
   }
 
   private push() {
@@ -382,10 +433,11 @@ export class MockHost {
       onboarded: this.onboarded,
       leader: this.leader,
       sources,
-      browsers: [{ id: 1, name: "Opera GX", tabs }],
+      browsers: [{ id: 1, name: "Opera GX", tabs, outdated: false }],
       port: 47731,
       fadeOutMs: this.fadeOut,
       fadeInMs: this.fadeIn,
+      master: this.master,
     };
     this.emit(state);
   }
