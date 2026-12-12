@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sound Board Connector</title>
+  <style>
+    :root {
+      --ink: 240 242 246;
+      --signal: 255 181 71;
+      --live: 110 231 168;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: grid;
+      place-items: center;
+      padding: 28px;
+      background:
+        radial-gradient(120% 70% at 0% 0%, rgb(var(--signal) / 0.16), transparent 60%),
+        radial-gradient(90% 60% at 100% 100%, rgb(var(--live) / 0.08), transparent 60%),
+        rgb(20 21 25);
+      color: rgb(var(--ink));
+      font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    main {
+      width: 100%;
+      max-width: 400px;
+      padding: 26px 24px 22px;
+      border-radius: 16px;
+      background: rgb(var(--ink) / 0.045);
+      box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.08), 0 24px 60px rgb(0 0 0 / 0.35);
+    }
+    .head { display: flex; align-items: center; gap: 12px; }
+    .head img { width: 40px; height: 40px; border-radius: 10px; }
+    .head small { display: block; color: rgb(var(--ink) / 0.5); font-size: 12px; }
+    h1 {
+      margin: 18px 0 8px;
+      font: 600 21px/1.25 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+      letter-spacing: -0.015em;
+    }
+    p { margin: 0 0 10px; color: rgb(var(--ink) / 0.72); }
+    ul { margin: 4px 0 14px; padding: 0; list-style: none; }
+    li { display: flex; gap: 10px; padding: 5px 0; color: rgb(var(--ink) / 0.82); }
+    li::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: 8px; border-radius: 50%; background: rgb(var(--signal)); box-shadow: 0 0 8px rgb(var(--signal) / 0.7); }
+    .note { font-size: 12.5px; color: rgb(var(--ink) / 0.5); }
+    button {
+      width: 100%;
+      height: 40px;
+      margin-top: 8px;
+      border: 0;
+      border-radius: 10px;
+      background: rgb(var(--ink));
+      color: rgb(20 21 25);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #fff; }
+    button:focus-visible { outline: 2px solid rgb(var(--signal) / 0.8); outline-offset: 2px; }
+    button.quiet { background: rgb(var(--ink) / 0.08); color: rgb(var(--ink) / 0.85); }
+    .state { display: none; }
+    body[data-state="ask"] .ask,
+    body[data-state="done"] .done,
+    body[data-state="denied"] .denied { display: block; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      margin: 4px 0 12px; padding: 6px 10px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 600;
+    }
+    .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+    .done .badge { color: rgb(var(--live)); background: rgb(var(--live) / 0.1); }
+    .denied .badge { color: rgb(var(--signal)); background: rgb(var(--signal) / 0.1); }
+  </style>
+</head>
+<body data-state="ask">
+  <main>
+    <div class="head">
+      <img src="icons/icon128.png" alt="">
+      <div><strong>Sound Board Connector</strong><small>Talks only to the Sound Board app on this PC</small></div>
+    </div>
+
+    <section class="state ask">
+      <h1>Let Sound Board pause single tabs</h1>
+      <p>Sound Board already sees which tabs make sound. To do more than mute them, it needs to reach the page itself:</p>
+      <ul>
+        <li>fade a tab out and pause it, then play it again</li>
+        <li>give each site its own volume</li>
+      </ul>
+      <p class="note">Your browser asks you once. Nothing leaves your computer.</p>
+      <button id="allow" type="button">Allow</button>
+    </section>
+
+    <section class="state done">
+      <h1>All set</h1>
+      <span class="badge">Sound Board can pause single tabs</span>
+      <p>You can close this window. Updates to Sound Board won't ask again unless they need something new.</p>
+      <button id="close" class="quiet" type="button">Close</button>
+    </section>
+
+    <section class="state denied">
+      <h1>Not allowed</h1>
+      <span class="badge">Tabs will be muted instead of paused</span>
+      <p>You can allow it any time from the Sound Board widget, or by clicking the connector's icon in the toolbar.</p>
+      <button id="again" type="button">Allow</button>
+    </section>
+  </main>
+  <script src="access.js"></script>
+</body>
+</html>

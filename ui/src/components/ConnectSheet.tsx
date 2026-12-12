@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, FolderOpen, X } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderOpen, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { bridge } from "@/lib/bridge";
@@ -38,16 +38,35 @@ interface Props {
   onClose: () => void;
 }
 
+function Notice({ tone = "signal", children }: { tone?: "signal" | "quiet"; children: React.ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "mt-3 rounded-[10px] px-3 py-2 text-[12px] leading-snug text-ink/75",
+        tone === "signal" ? "bg-signal/[0.09] shadow-[inset_0_0_0_1px_rgb(var(--signal)/0.22)]" : "bg-ink/[0.05] shadow-[inset_0_0_0_1px_rgb(var(--ink)/0.08)]",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** How to add the browser connector, so each tab becomes its own source. */
 export function ConnectSheet({ open, env, browsers, onClose }: Props) {
   const installed = env?.installedBrowsers?.length ? env.installedBrowsers : FALLBACK;
   const [pick, setPick] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const chosen = installed.find((b) => b.name === pick) ?? installed.find((b) => b.name === env?.defaultBrowser) ?? installed[0];
-  const path = env?.extensionPath ?? "";
+  const firefox = chosen.kind === "firefox";
+  const path = (firefox ? env?.firefoxExtensionPath : env?.extensionPath) ?? "";
   const connected = browsers.length > 0;
   const tabs = browsers.reduce((n, b) => n + b.tabs, 0);
-  const outdated = browsers.filter((b) => b.outdated);
+  const of = (status: BrowserLink["status"]) => browsers.filter((b) => b.status === status);
+  const names = (list: BrowserLink[]) => list.map((b) => b.name).join(" and ");
+  const reload = of("reload");
+  const moved = of("moved");
+  const access = of("access");
+  const updating = of("updating");
 
   useEffect(() => {
     if (!open) return;
@@ -84,12 +103,35 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
           </button>
         </div>
 
-        {outdated.length > 0 && (
-          <div className="mt-3 rounded-[10px] bg-signal/[0.09] px-3 py-2 text-[12px] leading-snug text-ink/75 shadow-[inset_0_0_0_1px_rgb(var(--signal)/0.22)]">
-            <span className="font-semibold text-ink">The connector in {outdated.map((b) => b.name).join(" and ")} is out of date.</span> It
-            can only mute tabs. Open the extensions page below and press the reload arrow on Sound Board Connector, so it can pause
-            them instead.
-          </div>
+        {reload.length > 0 && (
+          <Notice>
+            <span className="font-semibold text-ink">The connector in {names(reload)} is from an older Sound Board.</span> Open the
+            extensions page below and press the reload arrow on Sound Board Connector, or restart {names(reload)}. This is the last time:
+            from now on it updates itself whenever Sound Board does.
+          </Notice>
+        )}
+        {moved.length > 0 && (
+          <Notice>
+            <span className="font-semibold text-ink">The connector in {names(moved)} was loaded from another folder,</span> so it can't
+            update itself. Remove it on the extensions page, then load the folder in step 3 instead.
+          </Notice>
+        )}
+        {access.length > 0 && (
+          <Notice>
+            <span className="font-semibold text-ink">{names(access)} hasn't let the connector into pages yet,</span> so its tabs are muted
+            instead of paused. It asks you once.
+            <span className="mt-2 flex flex-wrap gap-1.5">
+              {access.map((b) => (
+                <Button key={b.id} size="sm" onClick={() => bridge.send({ type: "askAccess", browser: b.id })}>
+                  <ShieldCheck />
+                  Allow in {b.name.replace(/^(Google|Microsoft) /, "")}
+                </Button>
+              ))}
+            </span>
+          </Notice>
+        )}
+        {updating.length > 0 && (
+          <Notice tone="quiet">The connector in {names(updating)} is updating itself to the one that came with this Sound Board…</Notice>
         )}
 
         <div className="mt-3.5 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Browser">
@@ -129,21 +171,34 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
               {copied === "url" ? "Copied" : "Copy address"}
             </Button>
           </Step>
-          <Step n={2} title="Turn on Developer mode">
-            <span className="text-[11.5px] leading-snug text-ink/50">It's a switch on that page, usually in a corner at the top.</span>
-          </Step>
+          {firefox ? (
+            <Step n={2} title="Click This Firefox, if it isn't open already">
+              <span className="text-[11.5px] leading-snug text-ink/50">It's in the list on the left of that page.</span>
+            </Step>
+          ) : (
+            <Step n={2} title="Turn on Developer mode">
+              <span className="text-[11.5px] leading-snug text-ink/50">It's a switch on that page, usually in a corner at the top.</span>
+            </Step>
+          )}
           <Step
             n={3}
             title={
-              <>
-                Click <span className="text-ink">Load unpacked</span> and pick this folder
-              </>
+              firefox ? (
+                <>
+                  Click <span className="text-ink">Load Temporary Add-on</span> and pick <span className="text-ink">manifest.json</span> in
+                  this folder
+                </>
+              ) : (
+                <>
+                  Click <span className="text-ink">Load unpacked</span> and pick this folder
+                </>
+              )
             }
           >
             <span className="kbd block w-full truncate" title={path}>
               {shortPath(path)}
             </span>
-            <Button size="sm" variant="secondary" onClick={() => bridge.send({ type: "showExtensionFolder" })}>
+            <Button size="sm" variant="secondary" onClick={() => bridge.send({ type: "showExtensionFolder", firefox })}>
               <FolderOpen />
               Show folder
             </Button>
@@ -151,6 +206,13 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
               {copied === "path" ? <Check /> : <Copy />}
               {copied === "path" ? "Copied" : "Copy path"}
             </Button>
+          </Step>
+          <Step n={4} title="Press Allow when it asks">
+            <span className="text-[11.5px] leading-snug text-ink/50">
+              A small window asks once to let the connector into pages, so it can pause tabs. After that, updates to Sound Board update
+              the connector by themselves.
+              {firefox && " Firefox forgets add-ons loaded this way when it closes, until the connector is on Firefox Add-ons."}
+            </span>
           </Step>
         </ol>
 

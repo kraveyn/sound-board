@@ -10,7 +10,7 @@ namespace SoundBoard
 {
     internal static class AppInfo
     {
-        public const string Version = "0.3.0";
+        public const string Version = "0.4.0";
     }
 
     internal static class Json
@@ -98,7 +98,7 @@ namespace SoundBoard
 
     internal sealed class AppPaths
     {
-        public string BaseDir, DataDir, UiDir, IconsDir, ExtensionDir, SettingsFile, LogFile, WebViewDataDir, IconFile;
+        public string BaseDir, DataDir, UiDir, IconsDir, ExtensionDir, FirefoxExtensionDir, SettingsFile, LogFile, WebViewDataDir, IconFile;
 
         public static AppPaths Resolve()
         {
@@ -116,6 +116,7 @@ namespace SoundBoard
             p.LogFile = Path.Combine(data, "soundboard.log");
             p.UiDir = Path.Combine(p.BaseDir, "ui");
             p.ExtensionDir = Path.Combine(p.BaseDir, "browser-extension");
+            p.FirefoxExtensionDir = Path.Combine(p.BaseDir, "browser-extension-firefox");
             p.IconFile = Path.Combine(p.BaseDir, "SoundBoard.ico");
             return p;
         }

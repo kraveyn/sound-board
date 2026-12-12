@@ -5,12 +5,13 @@ using Microsoft.Win32;
 
 namespace SoundBoard
 {
-    /// <summary>Finds the Chromium browsers on this PC so the setup sheet can name them and open their extensions page.</summary>
+    /// <summary>Finds the browsers on this PC (Chromium ones and Firefox) so the setup sheet can name them and open their extensions page.</summary>
     internal static class BrowserInfo
     {
         internal sealed class Entry
         {
             public string Name, Exe, Path, ExtensionsUrl;
+            public string Kind = "chromium";   // chromium | firefox
         }
 
         public static List<Entry> Installed()
@@ -68,7 +69,8 @@ namespace SoundBoard
             if (file == "chrome.exe") return new Entry { Name = "Google Chrome", Exe = "chrome.exe", Path = path, ExtensionsUrl = "chrome://extensions" };
             if (file == "msedge.exe") return new Entry { Name = "Microsoft Edge", Exe = "msedge.exe", Path = path, ExtensionsUrl = "edge://extensions" };
             if (file == "vivaldi.exe") return new Entry { Name = "Vivaldi", Exe = "vivaldi.exe", Path = path, ExtensionsUrl = "vivaldi://extensions" };
-            return null;   // Firefox and others are not supported by the connector yet
+            if (file == "firefox.exe") return new Entry { Name = "Firefox", Exe = "firefox.exe", Path = path, ExtensionsUrl = "about:debugging#/runtime/this-firefox", Kind = "firefox" };
+            return null;
         }
 
         public static string DefaultBrowserName()

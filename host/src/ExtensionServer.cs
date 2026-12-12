@@ -37,9 +37,9 @@ namespace SoundBoard
         public event Action<int> Disconnected;
         public event Action<int, string> MessageReceived;
 
-        public bool Start()
+        public bool Start(int[] ports = null)
         {
-            foreach (var p in Ports)
+            foreach (var p in ports ?? Ports)
             {
                 try
                 {

@@ -1,12 +1,13 @@
 # Builds Sound Board into .\dist (run from anywhere):  pwsh -File build.ps1   [-SkipUi]
 # Needs only what ships with Windows (the .NET Framework C# compiler) plus Node.js for the UI.
-param([switch]$SkipUi)
+#   -Out <folder>  builds somewhere else instead (for a test copy that leaves .\dist alone)
+param([switch]$SkipUi, [string]$Out)
 
 $ErrorActionPreference = 'Stop'
 $root   = $PSScriptRoot
 $csc    = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $build  = Join-Path $root 'build'
-$dist   = Join-Path $root 'dist'
+$dist   = if ($Out) { [IO.Path]::GetFullPath($Out) } else { Join-Path $root 'dist' }
 $lib    = Join-Path $root 'host\lib'
 $wv2Ver = '1.0.4370.26'
 
@@ -35,8 +36,9 @@ Csc @('/target:exe', "/out:$build\IconGen.exe", '/reference:System.Drawing.dll',
 & "$build\IconGen.exe" "$root\host\assets\SoundBoard.ico" "$root\browser-extension\icons"
 if ($LASTEXITCODE -ne 0) { throw 'icon generation failed' }
 
-Step 'Tests (ducking rules)'
-Csc @('/target:exe', '/platform:x64', "/out:$build\tests.exe", '/reference:System.Core.dll', "$root\host\tests\Tests.cs", "$root\host\src\Planner.cs")
+Step 'Tests (ducking rules, tab rules)'
+Csc @('/target:exe', '/platform:x64', "/out:$build\tests.exe", '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll',
+      "$root\host\tests\Tests.cs", "$root\host\src\Planner.cs", "$root\host\src\TabLogic.cs", "$root\host\src\Support.cs")
 & "$build\tests.exe"
 if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
 
@@ -85,9 +87,48 @@ Step 'Assemble'
 $uiOut = Join-Path $dist 'ui'
 New-Item -ItemType Directory -Force $uiOut | Out-Null
 if (Test-Path "$root\ui\dist\index.html") { Copy-Item "$root\ui\dist\index.html" $uiOut -Force }
+
+Step 'Browser connector (Chrome, Edge, Opera, Brave, Vivaldi, and a copy for Firefox)'
+$extSrc = Join-Path $root 'browser-extension'
+$appVersion = [regex]::Match((Get-Content "$root\host\src\Support.cs" -Raw), 'Version = "([^"]+)"').Groups[1].Value
+$extManifest = Get-Content "$extSrc\manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+if ($extManifest.version -ne $appVersion) { throw "connector is $($extManifest.version) but the app is ${appVersion}: keep them in step" }
+foreach ($js in Get-ChildItem $extSrc -Filter *.js) {
+    & node --check $js.FullName
+    if ($LASTEXITCODE -ne 0) { throw "$($js.Name) doesn't parse" }
+}
+# Updated in place, never deleted: a browser that loaded the connector from this folder keeps it, and the connector
+# reloads itself from it when the app asks (see browser-extension/background.js, selfUpdate)
+function Sync-Folder([string]$from, [string]$to) {
+    New-Item -ItemType Directory -Force $to | Out-Null
+    $want = @{}
+    foreach ($file in Get-ChildItem $from -Recurse -File) {
+        $rel = $file.FullName.Substring($from.Length + 1)
+        $want[$rel] = $true
+        $dest = Join-Path $to $rel
+        if ((Test-Path $dest) -and (Get-FileHash $dest).Hash -eq (Get-FileHash $file.FullName).Hash) { continue }
+        New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+        Copy-Item $file.FullName $dest -Force
+    }
+    foreach ($file in Get-ChildItem $to -Recurse -File) {
+        if (-not $want.ContainsKey($file.FullName.Substring($to.Length + 1))) { Remove-Item $file.FullName -Force }
+    }
+}
 $extOut = Join-Path $dist 'browser-extension'
-if (Test-Path $extOut) { Remove-Item -Recurse -Force $extOut }
-Copy-Item -Recurse "$root\browser-extension" $extOut
+Sync-Folder $extSrc $extOut
+# Firefox runs the same files with a background script instead of a service worker, and needs an add-on id
+$ffOut = Join-Path $dist 'browser-extension-firefox'
+Sync-Folder $extSrc $ffOut
+$ff = Get-Content "$extSrc\manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+$ff.Remove('minimum_chrome_version')
+$ff['background'] = [ordered]@{ scripts = @('background.js') }
+$ff['browser_specific_settings'] = [ordered]@{ gecko = [ordered]@{
+    id = '{01a26ca0-b033-7e41-b0c3-8ff52f69765b}'
+    strict_min_version = '128.0'
+    data_collection_permissions = [ordered]@{ required = @('none') }
+} }
+[IO.File]::WriteAllText((Join-Path $ffOut 'manifest.json'), ($ff | ConvertTo-Json -Depth 10) + "`n")
+Write-Host "connector $($extManifest.version): $extOut, and for Firefox: $ffOut"
 Get-ChildItem $dist -Recurse -File | Where-Object { $_.FullName -notlike "*\data\*" } |
     Select-Object @{n='File';e={$_.FullName.Substring($dist.Length + 1)}}, @{n='KB';e={[math]::Round($_.Length / 1KB, 1)}} | Format-Table -AutoSize
 Write-Host "Built: $dist\SoundBoard.exe" -ForegroundColor Green

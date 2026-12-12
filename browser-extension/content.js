@@ -1,5 +1,6 @@
 // Sound Board Connector: hands the page side (page.js) the level set for this site in the widget, as the page
-// starts, so a site turned down in Sound Board never starts out loud. Runs in the connector's own world.
+// starts, so a site turned down in Sound Board never starts out loud. Runs in the connector's own world, in every
+// page, once the person has given the connector site access (background.js registers it then).
 (() => {
   // the site is the tab's own address, also inside frames (a video embedded from another site plays at its host's level)
   const anc = location.ancestorOrigins;
@@ -19,7 +20,7 @@
     }
   } catch (e) {}
   if (!host) return;
-  chrome.storage.local
+  (globalThis.browser || chrome).storage.local
     .get('levels')
     .then((s) => {
       const v = s && s.levels ? s.levels[host] : undefined;

@@ -728,7 +728,8 @@ namespace SoundBoard
                     OpenExtensionsPage(Json.Str(msg, "browser"));
                     break;
                 case "showExtensionFolder":
-                    try { Process.Start("explorer.exe", "\"" + _paths.ExtensionDir + "\""); } catch (Exception ex) { Log.Write("explorer: " + ex.Message); }
+                    string folder = Json.Bool(msg, "firefox") ? _paths.FirefoxExtensionDir : _paths.ExtensionDir;
+                    try { Process.Start("explorer.exe", "\"" + folder + "\""); } catch (Exception ex) { Log.Write("explorer: " + ex.Message); }
                     break;
                 case "copy":
                     try { Clipboard.SetText(Json.Str(msg, "text") ?? ""); } catch { }
@@ -762,13 +763,14 @@ namespace SoundBoard
         {
             if (_web == null || _web.CoreWebView2 == null) return;
             var browsers = BrowserInfo.Installed()
-                .Select(b => (object)new Dictionary<string, object> { { "name", b.Name }, { "exe", b.Exe }, { "extensionsUrl", b.ExtensionsUrl } })
+                .Select(b => (object)new Dictionary<string, object> { { "name", b.Name }, { "exe", b.Exe }, { "extensionsUrl", b.ExtensionsUrl }, { "kind", b.Kind } })
                 .ToList();
             var env = new Dictionary<string, object>
             {
                 { "type", "env" },
                 { "version", AppInfo.Version },
                 { "extensionPath", _paths.ExtensionDir },
+                { "firefoxExtensionPath", _paths.FirefoxExtensionDir },
                 { "defaultBrowser", BrowserInfo.DefaultBrowserName() },
                 { "installedBrowsers", browsers },
                 { "pinned", _settings.Pinned },

@@ -74,19 +74,55 @@ Without the connector, a browser is one source, paused through Windows' media co
 With it, each tab that plays sound becomes its own source, named after the site and what is playing
 (Instagram · Reel, YouTube · Short, and so on), and only that tab is paused.
 
-Opera GX: open `opera://extensions`, turn on **Developer mode**, click **Load unpacked** and pick
-`dist\browser-extension`. Chrome, Edge and Brave work the same way (`chrome://extensions`,
-`edge://extensions`, `brave://extensions`). The widget's *Split tabs* sheet has buttons for each step.
+**Set it up once per browser.** The widget's *Split tabs* sheet has buttons for each step.
 
-**Updating from 0.1 or 0.2:** press the reload arrow on the connector's card on the extensions page,
-then reload the tabs that were already open. Until then the widget says the connector is out of date,
-and tabs are muted instead of paused.
+- **Opera GX, Chrome, Edge, Brave, Vivaldi:** open the extensions page (`opera://extensions`,
+  `chrome://extensions`, `edge://extensions`, `brave://extensions`), turn on **Developer mode**, click
+  **Load unpacked** and pick `dist\browser-extension`.
+- **Firefox (128 or newer):** open `about:debugging#/runtime/this-firefox`, click **Load Temporary
+  Add-on** and pick `manifest.json` in `dist\browser-extension-firefox`. Firefox forgets add-ons loaded
+  this way when it closes, so for now load it again after a restart (see *Making it public*).
 
-The connector only talks to the widget on this PC (127.0.0.1, ports 47731 to 47734). Tabs of the same
-site share one slot. Firefox isn't supported yet. It asks to *read and change data on all websites*,
-which it uses only to fade, pause and play a page's own video and audio, and to set a site's volume.
-A site's volume bar works on its video and audio; sound a page makes another way isn't covered.
+Then a small Sound Board page asks to let the connector into pages. Press **Allow**, and the browser
+asks once more in its own words (*Read and change all your data on all websites*): press **Allow**
+there too. That is the only question.
 
+![The connector's page](screenshots/5-allow-tabs.png) ![The browser's own question](screenshots/6-browser-prompt.png)
+
+**Updates need nothing from you.** When Sound Board is updated, it tells the connector, which reloads
+itself from the new files in a fraction of a second and keeps its permission. The widget shows
+*Updating the connector…* for that moment. The browser only asks again if a later version needs a
+permission the connector doesn't have yet. This works because the connector is loaded from Sound
+Board's own folder, so leave Developer mode on and don't move the folder.
+
+**Coming from 0.3 or older:** the old connector can't reload itself, so one last time press the reload
+arrow on its card on the extensions page, or restart the browser. The widget says *Reload the
+connector* until then.
+
+**If you press Deny,** tabs still get their own slots, but they are muted instead of paused and a
+site's volume bar does nothing. The widget shows *Allow tabs in …*: press it to be asked again.
+
+The connector only talks to the widget on this PC (127.0.0.1, ports 47731 to 47734). It uses its
+access only to fade, pause and play a page's own video and audio, and to set a site's volume. Tabs of
+the same site share one slot. A site's volume bar works on its video and audio; sound a page makes
+another way isn't covered.
+
+**How it's split.** The connector is a thin remote control: it reports tabs and carries out single
+steps (fade, pause, play, mute, set a volume). Every decision is made by the app, so most app updates
+don't change the connector at all, and a connector that is a version behind keeps working as long as
+the protocol between them stays the same.
+
+## Making it public: browser stores
+
+Not done yet; notes for the release.
+
+- Most people won't turn on Developer mode, so the public connector should come from the stores:
+  the Chrome Web Store (Chrome, and Brave, Vivaldi and Opera can install from it too), Microsoft Edge
+  Add-ons, and Firefox Add-ons (AMO). AMO also signs it, which makes Firefox keep it after a restart.
+- A store copy updates itself through its store, usually within a day. The app never asks a store copy
+  to reload itself; because the decisions live in the app, a store copy that lags behind still works.
+- The Firefox manifest already has its add-on id and the data-collection declaration AMO asks for
+  (`none`). Both copies are made by `build.ps1`.
 ## Rebuild
 
 ```powershell
@@ -107,7 +143,7 @@ again to use the new build; the next build deletes the old copy.
 | --- | --- |
 | `host\` | The Windows app in C#: window, tray, audio engine (Windows audio sessions and media controls), connector server |
 | `ui\` | The widget's screens: React, Tailwind and shadcn/ui, bundled into one `dist\ui\index.html` |
-| `browser-extension\` | The per-tab connector (Manifest V3) |
+| `browser-extension\` | The per-tab connector (Manifest V3). The build also writes a Firefox copy, `dist\browser-extension-firefox` |
 | `tools\` | Icon generator and a listen-only probe that prints what the engine hears |
 | `dist\` | The built app. Settings and a log are kept in `dist\data\` (or `%LOCALAPPDATA%\SoundBoard`) |
 
@@ -120,11 +156,21 @@ again to use the new build; the next build deletes the old copy.
 - `SoundBoard.exe --hidden` starts in the tray (that's what *Start with Windows* uses).
 - For development: `SOUNDBOARD_SANDBOX=1` runs a watch-only copy next to the real one (it never pauses,
   turns down or changes a volume, and doesn't talk to the connector); `SOUNDBOARD_TRACE=1` logs what the
-  shrink-and-open logic sees.
+  shrink-and-open logic sees. With `SOUNDBOARD_TEST_PORT=<port>` as well, the sandbox copy talks to a
+  test connector on that port only (never 47731 to 47734) and pauses and mutes test tabs for real, while
+  still leaving apps alone.
 
 ## Checked on this laptop (Windows 11, build 26300)
 
-- 68 automated checks of the ranking, pause and fade rules pass (`build.ps1` runs them).
+- 99 automated checks of the ranking, pause, fade and tab rules pass (`build.ps1` runs them).
+- The 0.4 connector in a throwaway Brave against a sandbox copy of the app on a test port, with pages
+  playing a 20 Hz hum far below hearing (28 checks, all passed): on first install it opened its page,
+  the browser's own prompt was answered with Allow, and the app heard that it may reach pages; then the
+  app was updated and asked the 0.3.9 connector to reload itself, which came back as 0.4.0 within 0.3 s
+  with its permission kept and no new question; a media tab faded out and paused under a higher tab
+  while the page still saw its own volume; a Web Audio tab was muted instead; each came back as the tabs
+  above stopped, the paused one fading back up; a tab someone pressed play on was left playing; and when
+  the app quit, the connector played the paused tab again and left nothing muted.
 - Windows' media controls, against a throwaway Brave playing silence: pause and play both went through,
   the page's own play and pause handlers ran, and a play sent while quitting still arrived.
 - The 0.3 connector in a throwaway Brave with silent pages, driven by a stand-in widget on a spare port:

@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Sound Board")]
 [assembly: AssemblyProduct("Sound Board")]
 [assembly: AssemblyDescription("Pauses what is playing underneath when something higher in your list starts, and plays it again after.")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyFileVersion("0.4.0.0")]
 
 namespace SoundBoard
 {
@@ -20,6 +20,20 @@ namespace SoundBoard
         /// watches (it never pauses, mutes or turns anything down) and doesn't open the browser connector's port.
         /// </summary>
         public static readonly bool Sandbox = Environment.GetEnvironmentVariable("SOUNDBOARD_SANDBOX") == "1";
+
+        /// <summary>
+        /// Sandbox only, to test the browser connector end to end: SOUNDBOARD_TEST_PORT=47791 opens the connector's port
+        /// on that port alone (never one of the real ones, so no browser's own connector finds it) and lets the sandbox
+        /// pause and mute tabs of the browsers that connect there. Desktop apps are still only watched, and left out.
+        /// </summary>
+        public static readonly int TestPort = Sandbox ? ParseTestPort(Environment.GetEnvironmentVariable("SOUNDBOARD_TEST_PORT")) : 0;
+
+        private static int ParseTestPort(string value)
+        {
+            int port;
+            if (!int.TryParse(value, out port) || port < 1024 || port > 65535 || Array.IndexOf(ExtensionServer.Ports, port) >= 0) return 0;
+            return port;
+        }
 
         [STAThread]
         private static int Main(string[] args)
@@ -46,18 +60,19 @@ namespace SoundBoard
 
             var paths = AppPaths.Resolve();
             Log.Init(paths.LogFile);
-            Log.Write("Sound Board " + AppInfo.Version + " starting" + (Sandbox ? " (sandbox: watching only)" : ""));
+            Log.Write("Sound Board " + AppInfo.Version + " starting" + (Sandbox ? (TestPort > 0 ? " (sandbox: tabs on test port " + TestPort + ", apps only watched)" : " (sandbox: watching only)") : ""));
             Application.ThreadException += (s, e) => Log.Write("UI error: " + e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("fatal: " + e.ExceptionObject);
 
             var settings = Settings.Load(paths.SettingsFile);
             var media = Sandbox ? null : new MediaControls();
-            var engine = new AudioEngine(settings, paths, media) { Passive = Sandbox };
+            var engine = new AudioEngine(settings, paths, media) { Passive = Sandbox, TabsOnly = TestPort > 0 };
             var server = new ExtensionServer();
             if (media != null) media.Start();
             engine.AttachServer(server);
             engine.Start();
             if (!Sandbox) server.Start();
+            else if (TestPort > 0) server.Start(new[] { TestPort });
 
             bool startHidden = Array.IndexOf(args, "--hidden") >= 0;
             using (var form = new MainForm(settings, engine, paths, startHidden))

@@ -48,6 +48,11 @@ namespace SoundBoard
         public string Name, Exe, Version;
         public bool Hello;
         public bool Pauses;          // a connector new enough to pause tabs (0.3+); older ones can only mute
+        public int Protocol = 1;     // 2 (connector 0.4+): a remote control, the app decides every step (see TabHoldLogic)
+        public string Install;       // development (loaded from a folder) | normal (from a store) | ...
+        public HashSet<string> Features = new HashSet<string>();
+        public bool SiteAccess = true;   // protocol 2: the person allowed it into pages; without it tabs can only be muted
+        public string Update;        // null | updating | moved (reloaded and still old: loaded from another folder)
         public List<TabInfo> Tabs = new List<TabInfo>();
     }
 
@@ -100,6 +105,9 @@ namespace SoundBoard
         public volatile bool UiActive;
         /// <summary>Watch only: plan as usual but never touch a volume, a player or a tab (the sandbox copy).</summary>
         public bool Passive;
+        /// <summary>With Passive, for testing the connector: browser tabs are paused and muted for real, while apps are
+        /// still only watched and take no part in deciding who plays.</summary>
+        public bool TabsOnly;
         /// <summary>Raised on the engine thread with a JSON snapshot for the UI.</summary>
         public event Action<string> StateReady;
 
@@ -114,6 +122,11 @@ namespace SoundBoard
         /// <summary>"conn:tabId" -> what we last asked the browser to do with that tab, and when.</summary>
         private readonly Dictionary<string, TabRequest> _tabRequests = new Dictionary<string, TabRequest>();
         private HashSet<string> _hiddenApps = new HashSet<string>();
+        private readonly TabDriver _tabs;                            // tabs of protocol 2 connectors
+        /// <summary>browser name -> the connector version we asked it to reload into, and when</summary>
+        private readonly Dictionary<string, KeyValuePair<string, double>> _updateAsked = new Dictionary<string, KeyValuePair<string, double>>();
+        private const double UpdateWindowMs = 2 * 60 * 1000;         // asked within this long and still old: the reload didn't bring the new files
+        private const double UpdatingShownMs = 15000;                // a browser that is reloading its connector stays listed this long
         private readonly uint _ourPid = (uint)Process.GetCurrentProcess().Id;
         private string _leader;
         private double _now;
@@ -123,6 +136,7 @@ namespace SoundBoard
             _settings = settings;
             _paths = paths;
             _media = media;
+            _tabs = new TabDriver((conn, json) => { if (_server != null) _server.Send(conn, json); });
         }
 
         public bool Enabled { get { return _settings.Enabled; } }
@@ -544,6 +558,7 @@ namespace SoundBoard
             {
                 Identity id;
                 if (!_ids.TryGetValue(key, out id) || !id.Present) continue;
+                if (TabsOnly && id.Type == "app") continue;
                 items.Add(new PlanItem
                 {
                     Key = id.Key,
@@ -574,7 +589,7 @@ namespace SoundBoard
                     plan.DuckedBy.TryGetValue(id.Key, out by);
                 }
                 id.DuckedBy = duck ? by : null;
-                if (Passive) { id.Ducked = duck; continue; }
+                if (Passive && !(TabsOnly && id.Type == "site")) { id.Ducked = duck; continue; }
                 if (id.Type == "app") ApplyApp(id, duck, now, dt);
                 else ApplySite(id, duck, now, dt);
             }
@@ -771,10 +786,19 @@ namespace SoundBoard
             foreach (var t in id.Tabs)
             {
                 string k = t.Conn + ":" + t.Id;
+                BrowserConn c;
+                if (_conns.TryGetValue(t.Conn, out c) && c.Protocol >= 2)
+                {
+                    t.Hold = _tabs.Tick(t.Conn, t.Id, new TabView
+                    {
+                        Duck = duck, Audible = t.Audible, Muted = t.Muted, MutedByUs = t.MutedByUs, CanPage = c.SiteAccess,
+                        Now = now, FadeOutMs = _settings.FadeOutMs, FadeInMs = _settings.FadeInMs,
+                    });
+                    continue;
+                }
                 TabRequest r;
                 _tabRequests.TryGetValue(k, out r);
-                BrowserConn c;
-                if (_conns.TryGetValue(t.Conn, out c) && c.Pauses)
+                if (c != null && c.Pauses)
                 {
                     if (duck)
                     {
@@ -852,10 +876,12 @@ namespace SoundBoard
                 id.Gain = 1.0;
                 id.Ducked = false;
             }
+            _tabs.ReleaseAll(0);
             if (_server != null)
                 foreach (var c in _conns.Values)
                     foreach (var t in c.Tabs)
                     {
+                        if (c.Protocol >= 2) continue;
                         TabRequest r;
                         bool asked = _tabRequests.TryGetValue(c.Id + ":" + t.Id, out r) && r.Duck;
                         if (!t.HeldByUs && !asked) continue;
@@ -921,8 +947,12 @@ namespace SoundBoard
                 if (_ids.TryGetValue(key, out id) && id.Present) sources.Add(Describe(id));
             }
             var browsers = _conns.Values.Where(c => c.Hello)
-                .Select(c => (object)new Dictionary<string, object> { { "id", c.Id }, { "name", c.Name }, { "tabs", c.Tabs.Count }, { "outdated", !c.Pauses } })
+                .Select(c => (object)new Dictionary<string, object> { { "id", c.Id }, { "name", c.Name }, { "tabs", c.Tabs.Count }, { "status", StatusOf(c) } })
                 .ToList();
+            // one reloading its connector is gone for a moment: keep it listed, as updating
+            foreach (var kv in _updateAsked)
+                if (_now - kv.Value.Value < UpdatingShownMs && !_conns.Values.Any(c => c.Hello && c.Name == kv.Key))
+                    browsers.Add(new Dictionary<string, object> { { "id", -1 }, { "name", kv.Key }, { "tabs", 0 }, { "status", "updating" } });
             var msg = new Dictionary<string, object>
             {
                 { "type", "state" },
@@ -1010,7 +1040,7 @@ namespace SoundBoard
             }
             else
             {
-                d["levelSupported"] = id.Tabs.Count == 0 || id.Tabs.Any(t => { BrowserConn c; return _conns.TryGetValue(t.Conn, out c) && c.Pauses; });
+                d["levelSupported"] = id.Tabs.Count == 0 || id.Tabs.Any(t => { BrowserConn c; return _conns.TryGetValue(t.Conn, out c) && (c.Protocol >= 2 ? c.SiteAccess : c.Pauses); });
                 d["host"] = id.Host;
                 d["tabs"] = id.Tabs
                     .OrderByDescending(t => t.Audible)
@@ -1072,6 +1102,9 @@ namespace SoundBoard
                     break;
                 case "focus":
                     FocusSource(key, Json.Str(msg, "tab"));
+                    break;
+                case "askAccess":
+                    AskAccess((int)Json.Num(msg, "browser", -1));
                     break;
                 case "setFades":
                     int fadeOut = Fade.Clamp(Json.Num(msg, "fadeOutMs", _settings.FadeOutMs), Fade.MaxOutMs, _settings.FadeOutMs);
@@ -1147,7 +1180,7 @@ namespace SoundBoard
             var levels = _settings.SiteLevels.ToDictionary(kv => kv.Key, kv => (object)kv.Value);
             string json = Json.Stringify(new Dictionary<string, object> { { "type", "levels" }, { "levels", levels } });
             foreach (var c in _conns.Values)
-                if (c.Hello && c.Pauses && (only == null || c == only)) _server.Send(c.Id, json);
+                if (c.Hello && (c.Pauses || c.Protocol >= 2) && (only == null || c == only)) _server.Send(c.Id, json);
         }
 
         private void FocusSource(string key, string tabRef)
@@ -1175,6 +1208,7 @@ namespace SoundBoard
             BrowserConn c;
             if (_conns.TryGetValue(connId, out c)) Log.Write("browser disconnected: " + (c.Name ?? "?"));
             _conns.Remove(connId);
+            _tabs.Forget(connId);    // the connector lets go of its tabs by itself
             RebuildTabs();
             _pushRequested = true;
         }
@@ -1192,16 +1226,49 @@ namespace SoundBoard
                     c.Name = Json.Str(msg, "browser") ?? "Browser";
                     c.Exe = BrowserExe(c.Name);
                     c.Version = Json.Str(msg, "version");
-                    c.Pauses = VersionAtLeast(c.Version, 0, 3);
+                    c.Protocol = Math.Max(1, (int)Json.Num(msg, "protocol", 1));
+                    c.Features = new HashSet<string>(Json.Arr(msg, "features").OfType<string>());
+                    c.Install = Json.Str(msg, "install");
+                    c.SiteAccess = c.Protocol < 2 || Json.Bool(Json.Get(msg, "access") as Dictionary<string, object>, "sites");
+                    c.Pauses = c.Protocol >= 2 || VersionAtLeast(c.Version, 0, 3);
                     c.Hello = true;
-                    Log.Write("browser connected: " + c.Name + " (" + (c.Exe ?? "unknown exe") + "), connector " + (c.Version ?? "?") + (c.Pauses ? "" : ", can only mute"));
+                    Log.Write("browser connected: " + c.Name + " (" + (c.Exe ?? "unknown exe") + "), connector " + (c.Version ?? "?")
+                              + (c.Protocol >= 2 ? ", " + (c.Install ?? "?") + (c.SiteAccess ? "" : ", no site access yet") : c.Pauses ? ", 0.3" : ", can only mute"));
                     _server.Send(connId, Json.Stringify(new Dictionary<string, object> { { "type", "welcome" }, { "app", "Sound Board" }, { "version", AppInfo.Version } }));
                     SendLevels(c);
+                    MaybeUpdate(c);
                     RebuildTabs();
                     break;
                 case "tabs":
                     c.Tabs = ParseTabs(c, Json.Arr(msg, "tabs"));
                     RebuildTabs();
+                    break;
+                case "result":
+                    if (_tabs.OnResult(connId, msg, _now))
+                    {
+                        var answer = TabDriver.ReadAnswer(msg);
+                        int tabId = (int)Json.Num(msg, "tabId", -1);
+                        var hold = _tabs.Find(connId, tabId);
+                        foreach (var tab in c.Tabs.Where(x => x.Id == tabId))
+                        {
+                            if (answer.TabKnown) { tab.Audible = answer.Audible; tab.Muted = answer.Muted; tab.MutedByUs = answer.MutedByUs; }
+                            tab.Hold = hold == null ? null : TabHoldLogic.Name(hold.Mode);
+                        }
+                    }
+                    break;
+                case "access":
+                    c.SiteAccess = Json.Bool(msg, "sites");
+                    Log.Write("site access in " + c.Name + ": " + (c.SiteAccess ? "allowed" : "not allowed"));
+                    if (c.SiteAccess) SendLevels(c);
+                    break;
+                case "updating":
+                    c.Update = "updating";
+                    Log.Write("connector in " + c.Name + " reloads itself: " + Json.Str(msg, "version") + " -> " + Json.Str(msg, "wanted"));
+                    break;
+                case "updateFailed":
+                    string why = Json.Str(msg, "reason");
+                    c.Update = why == "files" ? "moved" : null;
+                    Log.Write("connector in " + c.Name + " couldn't update itself (" + why + ")");
                     break;
             }
             _pushRequested = true;
@@ -1279,6 +1346,77 @@ namespace SoundBoard
             _hiddenApps = new HashSet<string>(_conns.Values.Where(c => c.Hello && c.Exe != null).Select(c => Keys.ForApp(c.Exe)));
             var open = new HashSet<string>(_conns.Values.SelectMany(c => c.Tabs.Select(t => c.Id + ":" + t.Id)));
             foreach (var gone in _tabRequests.Keys.Where(k => !open.Contains(k)).ToList()) _tabRequests.Remove(gone);
+            _tabs.Keep(open);
+            // what the app is doing with a tab lives here for protocol 2 connectors, not in their snapshots
+            foreach (var c in _conns.Values)
+            {
+                if (c.Protocol < 2) continue;
+                foreach (var t in c.Tabs)
+                {
+                    var h = _tabs.Find(c.Id, t.Id);
+                    t.Hold = h == null ? null : TabHoldLogic.Name(h.Mode);
+                }
+            }
+        }
+
+        /// <summary>What the widget shows for a connected browser.</summary>
+        private static string StatusOf(BrowserConn c)
+        {
+            if (c.Protocol < 2) return "reload";                 // 0.3 and older can't update themselves: one last reload by hand
+            if (c.Update != null) return c.Update;               // updating | moved
+            if (!c.SiteAccess) return "access";
+            return "ok";
+        }
+
+        /// <summary>The connector version that ships with this app, read from its folder (the files a reload would load).</summary>
+        private string BundledConnectorVersion()
+        {
+            try
+            {
+                string file = Path.Combine(_paths.ExtensionDir, "manifest.json");
+                if (!File.Exists(file)) return null;
+                return Json.Str(Json.ParseObject(File.ReadAllText(file)), "version");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("connector manifest: " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>A connector loaded from a folder whose version differs from the one in the app's folder is asked to
+        /// reload itself from disk. If it comes back unchanged it was loaded from some other folder: the widget says so.</summary>
+        private void MaybeUpdate(BrowserConn c)
+        {
+            c.Update = null;
+            if (c.Protocol < 2 || !c.Features.Contains("update") || c.Install != "development") return;
+            string bundled = BundledConnectorVersion();
+            if (bundled == null) return;
+            KeyValuePair<string, double> asked;
+            bool askedBefore = _updateAsked.TryGetValue(c.Name, out asked);
+            if (c.Version == bundled)
+            {
+                if (askedBefore) { _updateAsked.Remove(c.Name); Log.Write("connector in " + c.Name + " is now " + bundled); }
+                return;
+            }
+            if (askedBefore && asked.Key == bundled && _now - asked.Value < UpdateWindowMs)
+            {
+                c.Update = "moved";
+                Log.Write("connector in " + c.Name + " is still " + c.Version + " after reloading: it was loaded from another folder");
+                return;
+            }
+            _updateAsked[c.Name] = new KeyValuePair<string, double>(bundled, _now);
+            c.Update = "updating";
+            Log.Write("asking the connector in " + c.Name + " to reload itself: " + c.Version + " -> " + bundled);
+            _server.Send(c.Id, Json.Stringify(new Dictionary<string, object> { { "type", "update" }, { "version", bundled } }));
+        }
+
+        /// <summary>The widget's Allow button: the connector opens its small page that asks the browser for site access.</summary>
+        private void AskAccess(int connId)
+        {
+            BrowserConn c;
+            if (_server == null || !_conns.TryGetValue(connId, out c) || c.Protocol < 2) return;
+            _server.Send(connId, "{\"type\":\"askAccess\"}");
         }
 
         private void PingBrowsers()

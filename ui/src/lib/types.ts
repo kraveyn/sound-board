@@ -44,11 +44,19 @@ export interface Source {
   tabs?: Tab[];
 }
 
+/** What a browser's connector needs, if anything. */
+export type BrowserStatus =
+  | "ok"
+  | "access" // installed, but not allowed into pages yet: its tabs are muted instead of paused
+  | "updating" // reloading itself into the newer connector that came with this Sound Board
+  | "moved" // asked to update and came back the same: it was loaded from some other folder
+  | "reload"; // from Sound Board 0.3 or older: reload it by hand one last time, then it updates itself
+
 export interface BrowserLink {
-  id: number;
+  id: number; // -1 while it is reloading itself
   name: string;
   tabs: number;
-  outdated?: boolean; // an older connector that can only mute, not pause
+  status: BrowserStatus;
 }
 
 /** Windows' own output volume (the default speakers or headphones). */
@@ -74,12 +82,14 @@ export interface InstalledBrowser {
   name: string;
   exe: string;
   extensionsUrl: string;
+  kind?: "chromium" | "firefox";
 }
 
 export interface HostEnv {
   type: "env";
   version: string;
   extensionPath: string;
+  firefoxExtensionPath?: string; // the same connector, built for Firefox
   defaultBrowser: string | null;
   installedBrowsers: InstalledBrowser[];
   pinned: boolean; // kept open: it doesn't shrink to its chip when another app is clicked
@@ -106,7 +116,9 @@ export type UiMessage =
   | { type: "quit" }
   | { type: "pin"; value: boolean }
   | { type: "openExtensions"; browser: string }
-  | { type: "showExtensionFolder" }
+  | { type: "showExtensionFolder"; firefox?: boolean }
+  /** The connector in that browser opens its small window that asks, once, to be let into pages. */
+  | { type: "askAccess"; browser: number }
   | { type: "copy"; text: string }
   | { type: "openUrl"; url: string }
   | { type: "reorder"; keys: string[] }

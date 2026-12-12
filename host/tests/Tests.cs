@@ -26,6 +26,122 @@ internal static class Tests
         return ticks;
     }
 
+    private static string Op(TabSteps s, int i = 0) { return s == null || s.Steps.Count <= i ? null : (string)s.Steps[i][0]; }
+    private static string Ops(TabSteps s) { return s == null ? "" : string.Join(",", s.Steps.Select(x => (string)x[0])); }
+
+    // ---- browser tabs, decided in the app (connector protocol 2) ----
+    private static void TabTests()
+    {
+        var h = new TabHold();
+        var v = new TabView { Duck = true, Audible = true, CanPage = true, Now = 0, FadeOutMs = 300, FadeInMs = 1000 };
+        var s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "hold" && Convert.ToDouble(s.Steps[0][1]) == 300, "tab: a playing tab is faded out inside the page first");
+        Check(TabHoldLogic.Next(h, v) == null, "tab: one request at a time");
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Playing = 1, Wait = 300, TabKnown = true, Audible = true }, 0);
+        Check(h.Mode == TabMode.Fading, "tab: fading while the page turns it down");
+        v.Now = 100;
+        Check(TabHoldLogic.Next(h, v) == null, "tab: waits for the fade to finish");
+        v.Now = 340;
+        s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "pause", "tab: paused at the bottom of the fade");
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Paused = 1, TabKnown = true, Audible = true }, 340);
+        Check(h.Mode == TabMode.Paused, "tab: paused");
+        v.Now = 1500;
+        Check(TabHoldLogic.Next(h, v) == null, "tab: the audible flag is given time to settle after a pause");
+        v.Now = 340 + TabHoldLogic.SettleMs + 10;
+        s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "state", "tab: still audible after settling: the page is asked what plays");
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Playing = 0, AnyHeld = true, TabKnown = true, Audible = true }, v.Now);
+        s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "mute", "tab: sound the page can't pause gets the tab muted too");
+        TabHoldLogic.Answer(h, new TabAnswer { TabKnown = true, Audible = true, Muted = true, MutedByUs = true }, v.Now);
+        Check(h.Mode == TabMode.Paused, "tab: paused and muted still counts as paused");
+        v.Duck = false; v.Muted = true; v.MutedByUs = true; v.Now += 5000;
+        s = TabHoldLogic.Next(h, v);
+        Check(Ops(s) == "release,unmute" && Convert.ToDouble(s.Steps[0][1]) == 1000, "tab: let go: played again, faded up and unmuted");
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, TabKnown = true }, v.Now);
+        Check(h.Mode == TabMode.None, "tab: untouched again");
+
+        // someone presses play on a tab we paused
+        h = new TabHold { Mode = TabMode.Paused, ModeAt = 0 };
+        v = new TabView { Duck = true, Audible = true, CanPage = true, Now = 5000, FadeOutMs = 300, FadeInMs = 1000 };
+        s = TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Playing = 1, AnyFree = true, TabKnown = true, Audible = true }, 5000);
+        Check(Op(s) == "state" && h.Mode == TabMode.Left, "tab: pressed play by hand while paused: theirs now");
+        v.Duck = false;
+        Check(TabHoldLogic.Next(h, v) == null && h.Mode == TabMode.None, "tab: something left alone is never played again");
+
+        // muted by the user, or quiet: left alone
+        h = new TabHold();
+        v = new TabView { Duck = true, Audible = false, Muted = true, CanPage = true };
+        Check(TabHoldLogic.Next(h, v) == null && h.Mode == TabMode.Left, "tab: muted by the user: left alone");
+        h = new TabHold();
+        v = new TabView { Duck = true, Audible = false, CanPage = true };
+        s = TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Playing = 0, TabKnown = true }, 0);
+        Check(Op(s) == "hold" && h.Mode == TabMode.Left, "tab: nothing playing and quiet: left alone");
+
+        // nothing in the page to pause, yet it makes sound (a game): muted, and on release turned up from silence
+        h = new TabHold();
+        v = new TabView { Duck = true, Audible = true, CanPage = true, FadeInMs = 800 };
+        TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Playing = 0, TabKnown = true, Audible = true }, 0);
+        s = TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { TabKnown = true, Audible = true, Muted = true, MutedByUs = true }, 0);
+        Check(Op(s) == "mute" && h.Mode == TabMode.Muted, "tab: sound that can't be paused is muted");
+        v.Duck = false; v.Muted = true; v.MutedByUs = true; v.Now = 100;
+        s = TabHoldLogic.Next(h, v);
+        Check(Ops(s) == "rise,unmute", "tab: a muted tab comes back up from silence as it is unmuted");
+
+        // the person hasn't allowed site access: mute only
+        h = new TabHold();
+        v = new TabView { Duck = true, Audible = true, CanPage = false };
+        s = TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { TabKnown = true, Audible = true, Muted = true, MutedByUs = true }, 0);
+        Check(Op(s) == "mute" && h.Mode == TabMode.Muted, "tab: without site access it is muted");
+        v.Duck = false; v.Muted = true; v.MutedByUs = true;
+        Check(Ops(TabHoldLogic.Next(h, v)) == "unmute", "tab: ...and only unmuted later");
+
+        // let go on the way down, and paused by hand on the way down
+        h = new TabHold { Mode = TabMode.Fading, FadeUntil = 1000 };
+        v = new TabView { Duck = false, Audible = true, CanPage = true, Now = 500, FadeInMs = 1000 };
+        Check(Ops(TabHoldLogic.Next(h, v)) == "release", "tab: let go halfway down: back up from there");
+        h = new TabHold { Mode = TabMode.Fading, FadeUntil = 0 };
+        v = new TabView { Duck = true, Audible = true, CanPage = true, Now = 400 };
+        TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, Paused = 0, TabKnown = true }, 400);
+        s = TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, TabKnown = true, Audible = false }, 450);
+        Check(Op(s) == "reset" && h.Mode == TabMode.Left, "tab: paused by hand on the way down: its volume goes back, and it is theirs");
+
+        // lost answers, leftovers, and the driver
+        h = new TabHold();
+        v = new TabView { Duck = true, Audible = true, CanPage = true, Now = 0 };
+        TabHoldLogic.Next(h, v);
+        v.Now = TabHoldLogic.AnswerTimeoutMs + 1;
+        Check(Op(TabHoldLogic.Next(h, v)) == "hold", "tab: a request that got no answer is sent again");
+        h = new TabHold();
+        v = new TabView { Duck = false, Muted = true, MutedByUs = true, Now = 1000 };
+        Check(TabHoldLogic.Next(h, v) == null, "tab: a mute of ours is given a moment before it counts as left over");
+        v.Now = TabHoldLogic.StaleMuteMs + 1;
+        Check(Ops(TabHoldLogic.Next(h, v)) == "unmute", "tab: a left-over mute of ours is undone");
+
+        var sent = new List<string>();
+        var driver = new TabDriver((conn, json) => sent.Add(json));
+        string shown = driver.Tick(3, 42, new TabView { Duck = true, Audible = true, CanPage = true, FadeOutMs = 300 });
+        Check(sent.Count == 1 && sent[0].Contains("\"type\":\"tab\"") && sent[0].Contains("\"tabId\":42") && sent[0].Contains("[\"hold\",300]"), "driver: sends the steps as a tab message");
+        var answer = Json.ParseObject("{\"type\":\"result\",\"id\":999,\"tabId\":42,\"steps\":[{\"frames\":1,\"playing\":1,\"wait\":300,\"modes\":[\"fading\"]}],\"tab\":{\"audible\":true}}");
+        Check(!driver.OnResult(3, answer, 10), "driver: an answer to another request is ignored");
+        answer["id"] = driver.Find(3, 42).WaitingId;
+        Check(driver.OnResult(3, answer, 10) && driver.Find(3, 42).Mode == TabMode.Fading, "driver: reads the answer");
+        driver.Forget(3);
+        Check(driver.Find(3, 42) == null && shown == null, "driver: forgets a browser that went away");
+        var a = TabDriver.ReadAnswer(Json.ParseObject("{\"steps\":[{\"frames\":2,\"playing\":1,\"paused\":0,\"modes\":[\"paused\",\"free\"]}],\"tab\":{\"audible\":true,\"muted\":false,\"mutedByUs\":false}}"));
+        Check(a.Reached && a.Playing == 1 && a.AnyHeld && a.AnyFree && a.TabKnown && a.Audible, "driver: answers are read across frames");
+        a = TabDriver.ReadAnswer(Json.ParseObject("{\"steps\":[null],\"tab\":null}"));
+        Check(!a.Reached && !a.TabKnown, "driver: a page it couldn't reach");
+    }
+
     private static int Main()
     {
         // ---- planner ----
@@ -155,6 +271,8 @@ internal static class Tests
             gain = Fade.Step(gain, step.Target, 50, 300, 1000);
         }
         Check(pauses == 1 && plays == 1 && mode == Hold.None && gain == 1, "a whole run pauses once, plays once and ends at full volume");
+
+        TabTests();
 
         // ---- media sessions ----
         Check(MediaMatch.Matches("Spotify.exe", MediaMatch.ExeIn("Spotify.exe"), "spotify.exe"), "an app id that is an exe name");

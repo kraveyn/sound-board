@@ -1,7 +1,7 @@
 // A stand-in for the Windows host, used when the UI runs in an ordinary browser (the preview).
 // It simulates a few sources and runs the same rules as host/src/Planner.cs: the ones below something playing fade out and pause.
 import { FADE_DEFAULTS, FADE_IN_MAX, FADE_OUT_MAX, fadeStep } from "./fades";
-import type { EngineState, Hold, HostEnv, HostMessage, MasterVolume, Source, Tab, UiMessage } from "./types";
+import type { BrowserStatus, EngineState, Hold, HostEnv, HostMessage, MasterVolume, Source, Tab, UiMessage } from "./types";
 import { clamp } from "./utils";
 
 type Listener = (msg: HostMessage) => void;
@@ -105,18 +105,25 @@ export class MockHost {
   private volumes = new Map<string, number>(); // each source's own level
   private master: MasterVolume = { volume: 0.72, muted: false };
   private holdOpen = false;
+  /** How the preview's browser connector is doing (?connector=access|reload|updating|moved|none to show the others). */
+  private connector: BrowserStatus | "none" = (() => {
+    const v = new URLSearchParams(window.location.search).get("connector");
+    return v === "access" || v === "reload" || v === "updating" || v === "moved" || v === "none" ? v : "ok";
+  })();
   private viewTimer: number | undefined;
   /** The preview window is shrunk to its chip. */
   collapsed = false;
   private env: HostEnv = {
     type: "env",
-    version: "0.3.0",
+    version: "0.4.0",
     extensionPath: "C:\\Sound Board\\browser-extension",
+    firefoxExtensionPath: "C:\\Sound Board\\browser-extension-firefox",
     defaultBrowser: "Opera GX",
     installedBrowsers: [
       { name: "Opera GX", exe: "opera.exe", extensionsUrl: "opera://extensions" },
       { name: "Brave", exe: "brave.exe", extensionsUrl: "brave://extensions" },
       { name: "Microsoft Edge", exe: "msedge.exe", extensionsUrl: "edge://extensions" },
+      { name: "Firefox", exe: "firefox.exe", extensionsUrl: "about:debugging#/runtime/this-firefox", kind: "firefox" },
     ],
     pinned: false,
     collapsed: false,
@@ -260,6 +267,10 @@ export class MockHost {
         break;
       case "showExtensionFolder":
         this.notice("On Windows this opens the connector folder");
+        break;
+      case "askAccess":
+        this.notice("On Windows the connector opens a small window that asks once");
+        this.connector = "ok";
         break;
       case "copy":
         this.notice("Copied");
@@ -433,7 +444,7 @@ export class MockHost {
       onboarded: this.onboarded,
       leader: this.leader,
       sources,
-      browsers: [{ id: 1, name: "Opera GX", tabs, outdated: false }],
+      browsers: this.connector === "none" ? [] : [{ id: 1, name: "Opera GX", tabs, status: this.connector }],
       port: 47731,
       fadeOutMs: this.fadeOut,
       fadeInMs: this.fadeIn,
