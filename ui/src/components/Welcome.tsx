@@ -71,7 +71,7 @@ export function Welcome({ onStart }: { onStart: () => void }) {
           <ArrowRight />
         </Button>
         <span className="text-sm leading-[1.35] text-ink/50">
-          Lives in your tray,
+          Always on screen,
           <br />
           runs on this PC.
         </span>

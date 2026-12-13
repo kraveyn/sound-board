@@ -8,7 +8,7 @@ is muted instead.
 Example: Spotify plays all day at the bottom of the rack. An Instagram reel starts in your browser,
 Spotify fades out and pauses. The reel ends, Spotify plays again and fades back in.
 
-![Welcome](screenshots/1-welcome.png) ![YouTube plays, Spotify waits paused](screenshots/2-paused.png) ![The widget shrunk to its chip](screenshots/3-chip.png) ![Fade timing](screenshots/4-fade-timing.png)
+![Welcome](screenshots/1-welcome.png) ![YouTube plays, Spotify waits paused](screenshots/2-paused.png) ![The widget folded up into its bar](screenshots/3-chip.png) ![Fade timing](screenshots/4-fade-timing.png)
 
 ## Run it
 
@@ -22,21 +22,31 @@ WebView2 Runtime, which Windows 11 already has.
 
 ## The widget
 
-- **Always in front, out of the way.** The widget stays above other windows. Click any other app and
-  it fades and shrinks into a small *Sound Board* chip, at the widget's corner nearest the edge of the
-  screen. Rest the pointer on the chip and it opens to its full size again; move away and it shrinks
-  back. Click inside it (or click the chip) and it stays open until you click somewhere else. Drag the
-  chip to move it. The chip hides itself while a full-screen app or game runs.
-- **Pin** (top right): keeps the widget open at full size when you click another app.
-- **ⓧ on the chip** or **×** on the widget: takes it off the screen. Sound Board keeps working in the
-  tray; click the tray icon to bring it back.
+- **Always on screen, in front of every app**, maximized and full-screen ones included. Click any other
+  app and everything but the widget's title fades, then the widget folds up into that title: a small
+  *Sound Board* bar, right where the title was. Rest the pointer on the bar and the widget opens from
+  there; move away and it folds back up. Click inside it (or click the bar) and it stays open until you
+  click somewhere else.
+- **The title stays put.** Opening, the widget grows out of its bar without moving the title. Only
+  when it wouldn't fit on the screen (the bar near an edge) does it move, and only as far as it must;
+  folding up, it goes back to the bar's spot. Drag the bar, or the open widget by its title, to put it
+  somewhere else.
+- **Over full-screen games and videos** it stays as the bar, even when kept open, and opens again when
+  you leave them. Put the bar somewhere you don't need, like a corner. Another window that stays on
+  top (Task Manager, a picture-in-picture video) doesn't cover it for long; the Start menu, the
+  taskbar, menus and screenshot tools are left alone.
+- **Pin** (top right): keeps the widget open when you click another app.
+- **–** (top right): folds it up into its bar now, kept open or not. Alt+F4 does the same. To take it
+  off the screen altogether, quit Sound Board.
 - **Power** (the round button next to the status): turns Sound Board off without quitting. Anything it
   paused plays again, and the widget looks faded until you turn it back on.
 - **All sound** (the bar at the top of the rack): Windows' own master volume. The speaker button mutes.
-- **Each source's bar**: that app's own volume in Windows, or that site's volume in your browser.
+- **Each source's bar**: that app's own volume in Windows, or that tab's volume in your browser. A tab
+  keeps its volume when its page reloads, and new tabs of the site start at the last one you set.
 - **⋮** (top right): *Fade timing…*, *Split browser tabs…*, *Replay the intro*, *Quit Sound Board*.
 
-Right-click the tray icon for *Open Sound Board*, *Power on*, *Start with Windows* and *Quit*.
+Click the tray icon to open the widget. Right-click it for *Open Sound Board*, *Power on*, *Start with
+Windows* and *Quit*.
 Quitting plays everything it paused again and puts every volume back.
 
 ## How the rack decides
@@ -53,6 +63,9 @@ Quitting plays everything it paused again and puts every volume back.
 - **You stay in charge.** Something that was already paused when the sound above started is left alone,
   and if you press play on a paused source yourself, Sound Board lets it play.
 - **New sources** are marked *New*: music apps and music sites go to the bottom, anything else to the top.
+- **Two tabs of one site** (two YouTube videos, say) get a row each. A new tab goes right above its
+  site's other tabs, wherever you put that site, so while it plays they pause, and they play again
+  after. Drag a tab's row and the site's next tabs go there too.
 - **Bypass** (the shield on a unit, on hover): that source is never paused and never pauses anything else.
 
 ## Fade timing
@@ -72,7 +85,8 @@ milliseconds). Both fades follow a curve that sounds even to the ear rather than
 
 Without the connector, a browser is one source, paused through Windows' media controls like an app.
 With it, each tab that plays sound becomes its own source, named after the site and what is playing
-(Instagram · Reel, YouTube · Short, and so on), and only that tab is paused.
+(Instagram · Reel, YouTube · Short, and so on), and only that tab is paused. Two tabs of the same site
+are two sources, each with its own volume.
 
 **Set it up once per browser.** The widget's *Split tabs* sheet has buttons for each step.
 
@@ -180,7 +194,7 @@ again to use the new build; the next build deletes the old copy.
   `dist\data\settings.json`. The default is Windows 11 acrylic, which stays see-through while other
   windows have focus.
 - `SOUNDBOARD_DEVTOOLS=1` turns on the web inspector for the widget.
-- `SoundBoard.exe --hidden` starts in the tray (that's what *Start with Windows* uses).
+- `SoundBoard.exe --hidden` starts as the bar, without taking the focus (that's what *Start with Windows* uses).
 - For development: `SOUNDBOARD_SANDBOX=1` runs a watch-only copy next to the real one (it never pauses,
   turns down or changes a volume, and doesn't talk to the connector); `SOUNDBOARD_TRACE=1` logs what the
   shrink-and-open logic sees. With `SOUNDBOARD_TEST_PORT=<port>` as well, the sandbox copy talks to a
@@ -189,7 +203,23 @@ again to use the new build; the next build deletes the old copy.
 
 ## Checked on this laptop (Windows 11, build 26300)
 
-- 99 automated checks of the ranking, pause, fade and tab rules pass (`build.ps1` runs them).
+- 125 automated checks of the ranking, pause, fade and tab rules, of where a new tab's row goes, and of
+  where the widget opens from its bar, pass (`build.ps1` runs them).
+- 0.5 in the real window (a watch-only copy, text size 120%), in front of test windows of its own: the
+  title stayed on the same pixel while the widget folded up into its bar and opened again (12 steps in
+  about 0.18 s, the page's worst frame 14 ms); resting the pointer on the bar opened it without taking
+  the focus, also when started with `--hidden`; with the bar in the bottom right corner it opened up and
+  to the left only as far as it had to (from 1761,1032 to 1568,520) and folded back to the corner; the
+  bar stayed visible and in front of a maximized window and of a full-screen one; kept open, it showed
+  only the bar over the full-screen window and opened again, without the focus, when that closed; it
+  came back over another always-on-top window within a second; Alt+F4 and *Minimize* folded it up and
+  nothing quit; pulling the bottom edge stopped at its least height (420).
+- The 0.5 connector in a throwaway Firefox 162 against a sandbox copy on a test port, with two and then
+  three tabs of one site playing the 20 Hz hum (23 checks, all passed): each tab got a row of its own;
+  the newer tab went above the older one, which faded out and paused in 7 ms and played again when the
+  newer one stopped; a tab set to 40 went to 0.4 while the site's other tab stayed at 1, kept 0.4
+  through a reload, and a new tab of the site started at 0.4; a closed tab's row went away; and when
+  the app quit, nothing was left paused.
 - The 0.4 connector in a throwaway Brave against a sandbox copy of the app on a test port, with pages
   playing a 20 Hz hum far below hearing (28 checks, all passed): on first install it opened its page,
   the browser's own prompt was answered with Allow, and the app heard that it may reach pages; then the

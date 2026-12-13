@@ -36,9 +36,9 @@ Csc @('/target:exe', "/out:$build\IconGen.exe", '/reference:System.Drawing.dll',
 & "$build\IconGen.exe" "$root\host\assets\SoundBoard.ico" "$root\browser-extension\icons"
 if ($LASTEXITCODE -ne 0) { throw 'icon generation failed' }
 
-Step 'Tests (ducking rules, tab rules)'
-Csc @('/target:exe', '/platform:x64', "/out:$build\tests.exe", '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll',
-      "$root\host\tests\Tests.cs", "$root\host\src\Planner.cs", "$root\host\src\TabLogic.cs", "$root\host\src\Support.cs")
+Step 'Tests (ducking rules, tab rules, tab rows, placement)'
+Csc @('/target:exe', '/platform:x64', "/out:$build\tests.exe", '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll', '/reference:System.Drawing.dll',
+      "$root\host\tests\Tests.cs", "$root\host\src\Planner.cs", "$root\host\src\TabLogic.cs", "$root\host\src\Support.cs", "$root\host\src\Placement.cs")
 & "$build\tests.exe"
 if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
 

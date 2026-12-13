@@ -1,6 +1,7 @@
 // A stand-in for the Windows host, used when the UI runs in an ordinary browser (the preview).
 // It simulates a few sources and runs the same rules as host/src/Planner.cs: the ones below something playing fade out and pause.
 import { FADE_DEFAULTS, FADE_IN_MAX, FADE_OUT_MAX, fadeStep } from "./fades";
+import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from "./previewSize";
 import type { BrowserStatus, EngineState, Hold, HostEnv, HostMessage, MasterVolume, Source, Tab, UiMessage } from "./types";
 import { clamp } from "./utils";
 
@@ -111,11 +112,13 @@ export class MockHost {
     return v === "access" || v === "reload" || v === "updating" || v === "moved" || v === "none" ? v : "ok";
   })();
   private viewTimer: number | undefined;
-  /** The preview window is shrunk to its chip. */
+  /** The preview window is folded up into its bar. */
   collapsed = false;
+  /** The bar's size as the page measured it (CSS pixels), for PreviewStage. */
+  barSize: { width: number; height: number } | null = null;
   private env: HostEnv = {
     type: "env",
-    version: "0.4.1",
+    version: "0.5.0",
     extensionPath: "C:\\Sound Board\\browser-extension",
     firefoxExtensionPath: "C:\\Sound Board\\browser-extension-firefox",
     defaultBrowser: "Opera GX",
@@ -155,7 +158,7 @@ export class MockHost {
   }
 
   // ---- controls for the preview panel -----------------------------------------------------
-  /** Stands in for clicking another app: the widget shrinks to its chip, unless it is kept open. */
+  /** Stands in for clicking another app: the widget folds up into its bar, unless it is kept open. */
   get canCollapse() {
     return !this.collapsed && !this.env.pinned && !this.holdOpen;
   }
@@ -167,9 +170,11 @@ export class MockHost {
   private setView(collapsed: boolean) {
     this.collapsed = collapsed;
     window.clearTimeout(this.viewTimer);
-    this.emit({ type: "view", collapsed, settled: false });
+    const dpr = window.devicePixelRatio || 1;
+    const full = { fullWidth: Math.round(PREVIEW_WIDTH * dpr), fullHeight: Math.round(PREVIEW_HEIGHT * dpr) };
+    this.emit({ type: "view", collapsed, settled: false, ...full });
     // the window animates to its new size meanwhile (PreviewStage)
-    this.viewTimer = window.setTimeout(() => this.emit({ type: "view", collapsed, settled: true }), collapsed ? 340 : 220);
+    this.viewTimer = window.setTimeout(() => this.emit({ type: "view", collapsed, settled: true, ...full }), collapsed ? 340 : 220);
   }
   /** Called when the welcome screen is passed, so the preview's sources show up one by one. */
   startIntro() {
@@ -234,12 +239,16 @@ export class MockHost {
       case "pin":
         this.env = { ...this.env, pinned: msg.value };
         this.emit(this.env);
-        this.notice(msg.value ? "Kept open: it won't shrink when you click another app" : "It shrinks to its chip when you click another app");
+        this.notice(msg.value ? "Kept open: it won't fold into its bar when you click another app" : "It folds into its bar when you click another app");
         break;
-      case "hide":
-        this.notice("On Windows this tucks it into the tray, where it keeps working");
-        if (this.collapsed) this.setView(false);
+      case "minimize":
+        if (!this.collapsed) this.setView(true);
         break;
+      case "chipSize": {
+        const dpr = window.devicePixelRatio || 1;
+        this.barSize = { width: msg.width / dpr, height: msg.height / dpr };
+        break;
+      }
       case "expand":
         if (this.collapsed) this.setView(false);
         break;
@@ -290,8 +299,9 @@ export class MockHost {
     this.onboardedAt = Number.POSITIVE_INFINITY;
     this.sims = [
       this.make({ key: "app:spotify.exe", type: "app", name: "Spotify", exe: "spotify.exe", music: true, voice: "music", subtitle: "Velvet Static - Slow Hours", appearAt: 1200, seed: 0.3 }),
-      this.make({ key: "site:instagram.com", type: "site", name: "instagram.com", host: "instagram.com", music: false, voice: "speech", tab: { id: "1:204", title: "Instagram", url: "https://www.instagram.com/reels/C9xQ2/" }, appearAt: 3000, seed: 1.7 }),
-      this.make({ key: "site:youtube.com", type: "site", name: "youtube.com", host: "youtube.com", music: false, voice: "video", tab: { id: "1:311", title: "\u201CTiny desk\u201D studio build, part 2 - YouTube", url: "https://www.youtube.com/watch?v=q8Wn" }, appearAt: 6000, seed: 2.9 }),
+      this.make({ key: "tab:Opera GX#204", type: "site", name: "instagram.com", host: "instagram.com", music: false, voice: "speech", tab: { id: "1:204", title: "Instagram", url: "https://www.instagram.com/reels/C9xQ2/" }, appearAt: 3000, seed: 1.7 }),
+      this.make({ key: "tab:Opera GX#311", type: "site", name: "youtube.com", host: "youtube.com", music: false, voice: "video", tab: { id: "1:311", title: "\u201CTiny desk\u201D studio build, part 2 - YouTube", url: "https://www.youtube.com/watch?v=q8Wn" }, appearAt: 6000, seed: 2.9 }),
+      this.make({ key: "tab:Opera GX#318", type: "site", name: "youtube.com", host: "youtube.com", music: false, voice: "video", tab: { id: "1:318", title: "Fixing a 1970s tape deck - YouTube", url: "https://www.youtube.com/watch?v=Lk2r" }, appearAt: 15000, seed: 3.6 }),
       this.make({ key: "app:discord.exe", type: "app", name: "Discord", exe: "discord.exe", music: false, voice: "ping", subtitle: "#general", appearAt: 0, seed: 4.1 }),
     ];
   }
@@ -302,6 +312,7 @@ export class MockHost {
 
   private wantsSound(s: Sim, t: number) {
     const since = t - this.introAt;
+    if (!this.auto && this.manual.has(s.key)) return this.manual.get(s.key) ?? false;   // pressed by hand: at once
     if (since < s.appearAt) return false;
     if (s.key === "app:discord.exe") {
       if (t < this.pingUntil) return true;
@@ -313,10 +324,12 @@ export class MockHost {
     switch (s.key) {
       case "app:spotify.exe":
         return true;
-      case "site:instagram.com":
+      case "tab:Opera GX#204":
         return inWindow(since, 3000, 10500);
-      case "site:youtube.com":
+      case "tab:Opera GX#311":
         return inWindow(since, 6000, 8200) || inWindow(since, 13500, 19000);
+      case "tab:Opera GX#318": // a second YouTube tab: it goes above the first, which pauses while it plays
+        return inWindow(since, 15000, 17600);
       default:
         return false;
     }
@@ -348,9 +361,14 @@ export class MockHost {
 
       const present = s.everHeard && (s.type === "site" || s.ducked || s.gain < 0.999 || t - s.lastHeard < 30 * 60 * 1000);
       if (present && !s.present && !this.order.includes(s.key)) {
-        if (s.music) this.order.push(s.key);
-        else this.order.unshift(s.key);
-        this.unacked.add(s.key);
+        // like the host (Keys.PlaceTab): a tab goes right above its site's other tabs; a new source on top, music last
+        const sibling = s.type === "site" ? this.order.findIndex((k) => this.sims.find((x) => x.key === k)?.host === s.host) : -1;
+        if (sibling >= 0) this.order.splice(sibling, 0, s.key);
+        else {
+          if (s.music) this.order.push(s.key);
+          else this.order.unshift(s.key);
+          this.unacked.add(s.key);
+        }
       }
       s.present = present;
     }

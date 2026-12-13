@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Sound Board")]
 [assembly: AssemblyProduct("Sound Board")]
 [assembly: AssemblyDescription("Pauses what is playing underneath when something higher in your list starts, and plays it again after.")]
-[assembly: AssemblyVersion("0.4.1.0")]
-[assembly: AssemblyFileVersion("0.4.1.0")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
 
 namespace SoundBoard
 {
@@ -44,7 +44,9 @@ namespace SoundBoard
             {
                 if (!created)
                 {
-                    // Already running: ask that copy to show itself instead of starting a second one.
+                    // Already running: ask that copy to open instead of starting a second one. This copy was just started
+                    // by the person, so it may bring a window to the front; it hands that over to the running copy.
+                    try { Native.AllowSetForegroundWindow(-1); } catch { }
                     try { using (var ev = EventWaitHandle.OpenExisting(@"Local\SoundBoard.Show" + suffix)) ev.Set(); } catch { }
                     return 0;
                 }
@@ -74,8 +76,9 @@ namespace SoundBoard
             if (!Sandbox) server.Start();
             else if (TestPort > 0) server.Start(new[] { TestPort });
 
-            bool startHidden = Array.IndexOf(args, "--hidden") >= 0;
-            using (var form = new MainForm(settings, engine, paths, startHidden))
+            // started with Windows: just the bar, without taking the focus from whatever the person opens first
+            bool startAsBar = Array.IndexOf(args, "--hidden") >= 0;
+            using (var form = new MainForm(settings, engine, paths, startAsBar))
             {
                 var waiter = new Thread(() =>
                 {

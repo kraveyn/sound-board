@@ -15,17 +15,17 @@ namespace SoundBoard
 {
     /// <summary>
     /// The widget window: a borderless, frosted (DWM backdrop) window whose whole client area is a
-    /// transparent WebView2 showing the UI. It stays above other windows. When another app is clicked it
-    /// shrinks to a small "Sound Board" chip, which opens again on hover; the chip's ⓧ (or closing the
-    /// window) hides it to the tray. The engine keeps running throughout.
+    /// transparent WebView2 showing the UI. It is always on screen, in front of every other app. When
+    /// another app is clicked it folds up into its own title, a small "Sound Board" bar that stays where the
+    /// title was, and opens again from there on hover. The engine keeps running throughout.
     /// </summary>
     internal sealed class MainForm : Form
     {
         private const int WM_GETMINMAXINFO = 0x0024, WM_NCCALCSIZE = 0x0083, WM_NCACTIVATE = 0x0086, WM_NCLBUTTONDOWN = 0x00A1, WM_DPICHANGED = 0x02E0;
         private const int HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
         private const int LogicalWidth = 352, DefaultLogicalHeight = 560, MinLogicalHeight = 420, MaxLogicalHeight = 980;
-        private const int ChipWidth = 164, ChipHeight = 40;           // the collapsed chip, about a taskbar button tall
-        private const int AnimateMs = 190, LeaveCollapseMs = 450;
+        private const int BarLogicalWidth = 132, BarLogicalHeight = 40; // the bar until the page measures its own title
+        private const int AnimateMs = 190, LeaveCollapseMs = 450, FadeFirstMs = 140, PageFirstMs = 34;
         private const string UiHost = "ui.soundboard.example", IconHost = "icons.soundboard.example";
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -33,30 +33,37 @@ namespace SoundBoard
         private readonly AudioEngine _engine;
         private readonly AppPaths _paths;
         private WebView2 _web;
-        private bool _webStarted, _uiReady, _allowShow, _quitting;
+        private bool _webStarted, _uiReady, _quitting;
         private NotifyIcon _tray;
         private MenuItem _miEnabled, _miStartup;
         private string _pendingState;
         private int _postScheduled;
         private string _backdrop = "none";
 
-        // collapsing to the chip
-        private bool _collapsed, _hoverOpen, _holdOpen, _wasForeground, _animating, _fullscreenHidden;
-        private bool _anchorRight = true, _anchorBottom = true;     // which corner of the widget the chip sits in
+        // folding up into the bar
+        private bool _collapsed, _hoverOpen, _holdOpen, _wasForeground, _animating, _fullscreenBar;
+        private readonly bool _startAsBar;
+        private Point _home;                                        // the bar's top-left: where the title sits, unless the widget must move to fit
+        private Size _bar;                                          // the bar: the title, as big as the page draws it
         private readonly System.Windows.Forms.Timer _animTimer = new System.Windows.Forms.Timer { Interval = 10 };
         private readonly System.Windows.Forms.Timer _watch = new System.Windows.Forms.Timer { Interval = 120 };
         private readonly Stopwatch _animClock = new Stopwatch();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private Rectangle _animFrom, _animTo;
         private Action _animDone;
-        private double _outsideSince = -1, _lastFullscreenCheck, _lastTrace;
+        private int _animDelay;                                     // ms the window waits before it starts to move
+        private double _outsideSince = -1, _lastFullscreenCheck, _lastRaise, _lastTrace, _raiseRestUntil;
+        private readonly Queue<double> _raises = new Queue<double>();   // when it last came back up over another window
+        private int _foldGen;
+        private float _limitScale;                                  // the open widget's resize limits, for this scale; 0: none                                       // a fold-up that was overtaken by opening again is dropped
 
-        public MainForm(Settings settings, AudioEngine engine, AppPaths paths, bool startHidden)
+        /// <param name="startAsBar">started with Windows (--hidden): show only the bar, and don't take the focus</param>
+        public MainForm(Settings settings, AudioEngine engine, AppPaths paths, bool startAsBar)
         {
             _settings = settings;
             _engine = engine;
             _paths = paths;
-            _allowShow = !startHidden;
+            _startAsBar = startAsBar;
 
             Text = "Sound Board";
             ShowInTaskbar = false;
@@ -67,7 +74,6 @@ namespace SoundBoard
             BackColor = Color.Black;                 // black = see-through once the frame covers the client area
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;                          // in front of every app; when not in use it shrinks to its chip
             try { if (File.Exists(paths.IconFile)) Icon = new Icon(paths.IconFile); } catch { }
 
             _engine.StateReady += OnEngineState;
@@ -76,20 +82,25 @@ namespace SoundBoard
             // Activated and Deactivate also fire for focus moving inside our own thread (WebView2 does that), so the
             // foreground window is what counts (see Watch); Deactivate only makes the shrink quicker.
             Deactivate += (s, e) => MaybeCollapse();
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
             BuildTray();
         }
 
         // ------------------------------------------------------------------------------------------
         // Window chrome
         // ------------------------------------------------------------------------------------------
-        protected override void SetVisibleCore(bool value)
+        protected override bool ShowWithoutActivation { get { return _startAsBar; } }
+
+        /// <summary>In front of every app, from the start. Not through the TopMost property: setting that also activates
+        /// the window, which would take the focus at start-up even as the bar.</summary>
+        protected override CreateParams CreateParams
         {
-            if (!_allowShow)
+            get
             {
-                value = false;
-                if (!IsHandleCreated) CreateHandle();
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x8;                   // WS_EX_TOPMOST
+                return cp;
             }
-            base.SetVisibleCore(value);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -161,39 +172,77 @@ namespace SoundBoard
 
         private static int Px(int logical, float scale) { return (int)Math.Round(logical * scale); }
 
-        private void ApplySizeLimits(float scale)
+        /// <summary>The open widget's limits for resizing: its own width, and a height between the two.
+        /// Kept here and given to Windows in WM_GETMINMAXINFO, not through MinimumSize and MaximumSize: setting those
+        /// moves the window without SWP_NOACTIVATE, which can take the focus from the app the person is using.</summary>
+        private void ApplySizeLimits(float scale) { _limitScale = scale; }
+
+        private void ClearSizeLimits() { _limitScale = 0; }
+
+        private int LogicalHeight()
         {
-            MinimumSize = new Size(Px(LogicalWidth, scale), Px(MinLogicalHeight, scale));
-            MaximumSize = new Size(Px(LogicalWidth, scale), Px(MaxLogicalHeight, scale));
+            return _settings.Height > 0 ? Math.Max(MinLogicalHeight, Math.Min(MaxLogicalHeight, _settings.Height)) : DefaultLogicalHeight;
         }
 
         private void PlaceWindow()
         {
             float scale = Scale();
-            ApplySizeLimits(scale);
-            int w = Px(LogicalWidth, scale);
-            int logicalH = _settings.Height > 0 ? Math.Max(MinLogicalHeight, Math.Min(MaxLogicalHeight, _settings.Height)) : DefaultLogicalHeight;
-            int h = Px(logicalH, scale);
-            int x, y;
-            var saved = new Rectangle(_settings.X, _settings.Y, w, h);
-            if (_settings.X != int.MinValue && _settings.Y != int.MinValue &&
-                Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(saved.X + w / 2, saved.Y + Px(20, scale))))
+            _bar = DefaultBarSize(scale);
+            _home = new Point(_settings.X, _settings.Y);
+            if (_settings.X == int.MinValue || _settings.Y == int.MinValue || !Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(Center(BarRect()))))
+                _home = DefaultHome(scale);
+            _home = Placement.KeepOn(_home, _bar, Screen.FromRectangle(BarRect()).WorkingArea);
+            if (_startAsBar)
             {
-                x = saved.X;
-                y = saved.Y;
+                _collapsed = true;
+                _engine.UiCollapsed = true;
+                ClearSizeLimits();
+                Bounds = BarRect();
             }
             else
             {
-                Rectangle work = Screen.PrimaryScreen.WorkingArea;
-                int margin = Px(14, scale);
-                int bottom = work.Bottom;
-                // An auto-hiding taskbar reserves no space, so stay clear of where it pops up.
-                int taskbarTop = Native.AutoHideTaskbarTop(Screen.PrimaryScreen.Bounds, Px(48, scale));
-                if (taskbarTop > 0) bottom = Math.Min(bottom, taskbarTop);
-                x = work.Right - w - margin;
-                y = bottom - h - margin;
+                ApplySizeLimits(scale);
+                Bounds = FullRect(scale);
             }
-            Bounds = new Rectangle(x, y, w, h);
+        }
+
+        private static Point Center(Rectangle r) { return new Point(r.X + r.Width / 2, r.Y + r.Height / 2); }
+
+        /// <summary>The first time: the bottom right corner of the main screen, clear of an auto-hiding taskbar.</summary>
+        private Point DefaultHome(float scale)
+        {
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            int w = Px(LogicalWidth, scale), h = Px(LogicalHeight(), scale), margin = Px(14, scale);
+            int bottom = work.Bottom;
+            // An auto-hiding taskbar reserves no space, so stay clear of where it pops up.
+            int taskbarTop = Native.AutoHideTaskbarTop(Screen.PrimaryScreen.Bounds, Px(48, scale));
+            if (taskbarTop > 0) bottom = Math.Min(bottom, taskbarTop);
+            return new Point(work.Right - w - margin, Math.Max(work.Top, bottom - h - margin));
+        }
+
+        /// <summary>The bar before the page has measured its title: Windows' text size zooms the page, so it counts too.</summary>
+        private static Size DefaultBarSize(float scale)
+        {
+            double text = 1;
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility"))
+                {
+                    object v = k == null ? null : k.GetValue("TextScaleFactor");
+                    if (v is int && (int)v >= 100 && (int)v <= 225) text = (int)v / 100.0;
+                }
+            }
+            catch { }
+            return new Size((int)Math.Ceiling(BarLogicalWidth * scale * text), (int)Math.Round(BarLogicalHeight * scale * text));
+        }
+
+        private Rectangle BarRect() { return new Rectangle(_home, _bar); }
+
+        /// <summary>The open widget: its title where the bar is, moved only as far as it must to fit on the bar's screen.</summary>
+        private Rectangle FullRect(float scale)
+        {
+            Rectangle work = Screen.FromRectangle(BarRect()).WorkingArea;
+            return Placement.Fit(_home, new Size(Px(LogicalWidth, scale), Px(LogicalHeight(), scale)), work);
         }
 
         protected override void WndProc(ref Message m)
@@ -202,11 +251,18 @@ namespace SoundBoard
             {
                 case WM_GETMINMAXINFO:
                     base.WndProc(ref m);
-                    if (_collapsed || _animating)
+                    if (_collapsed || _animating || _limitScale <= 0)
                     {
-                        // let it be as small as the chip (Windows otherwise keeps a resizable window wider than that)
+                        // let it be as small as the bar (Windows otherwise keeps a resizable window wider than that)
                         Marshal.WriteInt32(m.LParam, 24, 1);
                         Marshal.WriteInt32(m.LParam, 28, 1);
+                    }
+                    else
+                    {
+                        Marshal.WriteInt32(m.LParam, 24, Px(LogicalWidth, _limitScale));        // ptMinTrackSize
+                        Marshal.WriteInt32(m.LParam, 28, Px(MinLogicalHeight, _limitScale));
+                        Marshal.WriteInt32(m.LParam, 32, Px(LogicalWidth, _limitScale));        // ptMaxTrackSize
+                        Marshal.WriteInt32(m.LParam, 36, Px(MaxLogicalHeight, _limitScale));
                     }
                     return;
                 case WM_NCCALCSIZE:
@@ -220,11 +276,24 @@ namespace SoundBoard
                 case WM_DPICHANGED:
                     var r = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
                     float newScale = (m.WParam.ToInt64() & 0xFFFF) / 96f;
-                    if (_collapsed || _animating)
+                    if (_collapsed)
                     {
-                        // moved to a screen with another scale while small: keep the chip's corner where it is
+                        // the bar went to a screen with another scale: Windows' size is right until the page measures again
+                        bool folding = _animating;
                         StopAnimation();
-                        if (_collapsed) SetRect(ChipRect(new Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top), newScale));
+                        _home = new Point(r.Left, r.Top);
+                        _bar = new Size(r.Right - r.Left, r.Bottom - r.Top);
+                        SetRect(BarRect());
+                        FitPage();
+                        if (folding) SendView(true);
+                    }
+                    else if (_animating)
+                    {
+                        StopAnimation();
+                        FitPage();
+                        ApplySizeLimits(newScale);
+                        SetRect(Placement.Fit(_home, new Size(Px(LogicalWidth, newScale), Px(LogicalHeight(), newScale)), Screen.FromRectangle(BarRect()).WorkingArea));
+                        SendView(true);
                     }
                     else
                     {
@@ -237,36 +306,43 @@ namespace SoundBoard
             base.WndProc(ref m);
         }
 
-        protected override void OnResizeEnd(EventArgs e)
+        /// <summary>The person moved the title (dragging the widget or its bar, or pulling its top edge): it lives there now.
+        /// The bar stays whole on screen.</summary>
+        private void MovedByUser()
         {
-            base.OnResizeEnd(e);
-            RememberBounds();
-        }
-
-        protected override void OnMove(EventArgs e)
-        {
-            base.OnMove(e);
-            if (Visible) RememberBounds();
-        }
-
-        private void RememberBounds()
-        {
-            if (!IsHandleCreated || WindowState != FormWindowState.Normal || _animating) return;
-            float scale = Scale();
-            Rectangle full;
-            if (_collapsed)
-            {
-                // the chip was dragged: the widget opens from its new spot next time
-                full = FullRect(Bounds, scale);
-            }
-            else full = Bounds;
+            Point at = Location;
+            Point kept = Placement.KeepOn(at, _bar, Screen.FromRectangle(new Rectangle(at, _bar)).WorkingArea);
+            if (_collapsed && kept != at) AnimateTo(new Rectangle(kept, _bar), null);   // the bar slides back on screen
+            at = kept;                                   // the open widget stays where it was dropped; its bar will be whole
+            _home = at;
             lock (_settings.Sync)
             {
-                _settings.X = full.X;
-                _settings.Y = full.Y;
-                if (!_collapsed) _settings.Height = (int)Math.Round(full.Height / scale);
+                _settings.X = at.X;
+                _settings.Y = at.Y;
             }
             _engine.MarkSettingsDirty();
+        }
+
+        private void RememberHeight()
+        {
+            if (_collapsed || _animating) return;
+            lock (_settings.Sync) _settings.Height = (int)Math.Round(Height / Scale());
+            _engine.MarkSettingsDirty();
+        }
+
+        /// <summary>A screen was added, taken away or changed: keep the bar, and the widget, where they can be seen.</summary>
+        private void OnDisplaysChanged(object sender, EventArgs e)
+        {
+            try { BeginInvoke(new Action(KeepOnScreen)); } catch { }
+        }
+
+        private void KeepOnScreen()
+        {
+            if (IsDisposed || !IsHandleCreated || _animating) return;
+            if (!Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(Center(BarRect())))) _home = DefaultHome(Scale());
+            Rectangle work = Screen.FromRectangle(BarRect()).WorkingArea;
+            _home = Placement.KeepOn(_home, _bar, work);
+            SetRect(_collapsed ? BarRect() : FullRect(Scale()));
         }
 
         // ------------------------------------------------------------------------------------------
@@ -286,64 +362,53 @@ namespace SoundBoard
             BeginInvoke(new Action(() => { if (!IsForeground && Visible && !_collapsed && !_hoverOpen && !KeepOpen) Collapse(); }));
         }
 
+        /// <summary>Folds the widget up into its title, which stays where it was and becomes the bar. A widget that had to
+        /// move to fit on screen goes back to where the bar was.</summary>
         private void Collapse()
         {
             if (_collapsed) return;
-            float scale = Scale();
-            Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
-            _anchorRight = Left + Width / 2 >= work.Left + work.Width / 2;
-            _anchorBottom = Top + Height / 2 >= work.Top + work.Height / 2;
-            RememberBounds();
+            StopAnimation();
             _collapsed = true;
             _hoverOpen = false;
             _outsideSince = -1;
-            SendView(false);                                     // the UI fades out...
-            Rectangle chip = ChipRect(Bounds, scale);
-            MinimumSize = Size.Empty;
-            MaximumSize = Size.Empty;
-            DelayThen(140, () => AnimateTo(chip, () => SendView(true)));   // ...the window shrinks, and the chip fades in
-        }
-
-        /// <summary>Opens the widget from its chip. byHover: under the pointer without taking focus.</summary>
-        private void Expand(bool byHover)
-        {
-            if (!_collapsed) return;
-            float scale = Scale();
-            Rectangle full = FullRect(Bounds, scale);
-            _collapsed = false;
-            _hoverOpen = byHover;
-            _outsideSince = -1;
-            SendView(false);
-            AnimateTo(full, () =>
+            _engine.UiCollapsed = true;
+            SendView(false);                                     // everything but the title fades out...
+            ClearSizeLimits();
+            // the page keeps its size while the window folds up around it: it is clipped, not laid out again each step
+            Rectangle full = FullRect(Scale());
+            HoldPage(new Size(Math.Max(Width, full.Width), Math.Max(Height, full.Height)));
+            int gen = ++_foldGen;
+            DelayThen(FadeFirstMs, () =>                         // ...then the widget folds up into it
             {
-                ApplySizeLimits(Scale());
-                SendView(true);
-                if (!byHover) Activate();
+                if (gen == _foldGen && _collapsed && !_animating) AnimateTo(BarRect(), () => { FitPage(); SendView(true); });
             });
         }
 
-        /// <summary>The chip, in the corner of the widget nearest the screen's corner.</summary>
-        private Rectangle ChipRect(Rectangle from, float scale)
+        /// <summary>Opens the widget from its bar: the title stays put, unless the widget has to move to fit on screen.
+        /// byHover: under the pointer, without taking the focus.</summary>
+        private void Expand(bool byHover, bool activate)
         {
-            int w = Px(ChipWidth, scale), h = Px(ChipHeight, scale);
-            int x = _anchorRight ? from.Right - w : from.Left;
-            int y = _anchorBottom ? from.Bottom - h : from.Top;
-            return new Rectangle(x, y, w, h);
-        }
-
-        /// <summary>The full widget, opening out of the chip's corner and kept on its screen.</summary>
-        private Rectangle FullRect(Rectangle chip, float scale)
-        {
-            int w = Px(LogicalWidth, scale);
-            int logicalH = _settings.Height > 0 ? Math.Max(MinLogicalHeight, Math.Min(MaxLogicalHeight, _settings.Height)) : DefaultLogicalHeight;
-            int h = Px(logicalH, scale);
-            int x = _anchorRight ? chip.Right - w : chip.Left;
-            int y = _anchorBottom ? chip.Bottom - h : chip.Top;
-            Rectangle work = Screen.FromRectangle(chip).WorkingArea;
-            h = Math.Min(h, work.Height);
-            x = Math.Max(work.Left, Math.Min(x, work.Right - w));
-            y = Math.Max(work.Top, Math.Min(y, work.Bottom - h));
-            return new Rectangle(x, y, w, h);
+            if (!_collapsed) return;
+            StopAnimation();
+            ++_foldGen;
+            float scale = Scale();
+            Rectangle full = FullRect(scale);
+            _collapsed = false;
+            _hoverOpen = byHover;
+            _outsideSince = -1;
+            _engine.UiCollapsed = false;
+            _engine.RequestPush();
+            SendView(false);
+            // the page takes its full size at once, under the bar, and the window grows to show it: nothing is drawn
+            // late at the growing edges. It gets a moment to lay itself out first.
+            HoldPage(full.Size);
+            AnimateTo(full, () =>
+            {
+                FitPage();
+                ApplySizeLimits(Scale());
+                SendView(true);
+                if (activate) Activate();
+            }, PageFirstMs);
         }
 
         private void SetRect(Rectangle r)
@@ -358,12 +423,27 @@ namespace SoundBoard
             t.Start();
         }
 
-        private void AnimateTo(Rectangle target, Action done)
+        /// <summary>The page at a size of its own while the window folds up or opens (the window clips it).</summary>
+        private void HoldPage(Size size)
+        {
+            if (_web == null) return;
+            _web.Dock = DockStyle.None;
+            _web.Bounds = new Rectangle(Point.Empty, size);
+        }
+
+        /// <summary>The page fills the window again.</summary>
+        private void FitPage()
+        {
+            if (_web != null && _web.Dock != DockStyle.Fill) _web.Dock = DockStyle.Fill;
+        }
+
+        private void AnimateTo(Rectangle target, Action done, int delayMs = 0)
         {
             StopAnimation();
             _animFrom = Bounds;
             _animTo = target;
             _animDone = done;
+            _animDelay = delayMs;
             _animating = true;
             _animClock.Restart();
             _animTimer.Start();
@@ -373,7 +453,9 @@ namespace SoundBoard
         private void AnimateTick()
         {
             if (!_animating) { _animTimer.Stop(); return; }
-            double k = Math.Min(1.0, _animClock.Elapsed.TotalMilliseconds / AnimateMs);
+            double t = _animClock.Elapsed.TotalMilliseconds - _animDelay;
+            if (t < 0) return;                                   // still waiting for the page
+            double k = Math.Min(1.0, t / AnimateMs);
             double e = 1 - Math.Pow(1 - k, 3);                   // ease out
             Func<int, int, int> lerp = (a, b) => (int)Math.Round(a + (b - a) * e);
             SetRect(new Rectangle(lerp(_animFrom.X, _animTo.X), lerp(_animFrom.Y, _animTo.Y),
@@ -394,10 +476,11 @@ namespace SoundBoard
             _animDone = null;
         }
 
-        /// <summary>Runs while the window is on screen: closes it again when the pointer leaves after a hover, hides the chip over full-screen apps.</summary>
+        /// <summary>Runs all the time: closes the widget again when the pointer leaves after a hover, keeps it in front of
+        /// other windows that stay on top, and shows only the bar over full-screen games and videos.</summary>
         private void Watch()
         {
-            if (!Visible && !_fullscreenHidden) return;
+            if (!Visible) return;
             double now = _clock.Elapsed.TotalMilliseconds;
             if (Trace && now - _lastTrace > 500)
             {
@@ -416,21 +499,46 @@ namespace SoundBoard
                 bool buttons = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
                 if (zone.Contains(Cursor.Position) || buttons) _outsideSince = -1;
                 else if (_outsideSince < 0) _outsideSince = now;
-                else if (now - _outsideSince >= LeaveCollapseMs) Collapse();
+                else if (now - _outsideSince >= LeaveCollapseMs)
+                {
+                    if (_settings.Pinned && !_fullscreenBar) _hoverOpen = false;   // kept open, and nothing full screen now: stays
+                    else Collapse();
+                }
             }
-            if (_collapsed && !_animating && now - _lastFullscreenCheck >= 700)
+            if (now - _lastFullscreenCheck >= 700)
             {
                 _lastFullscreenCheck = now;
-                bool full = Native.FullScreenAppRunning(Handle);
-                if (full && !_fullscreenHidden)
+                if (Native.FullScreenAppRunning(Handle))
                 {
-                    _fullscreenHidden = true;
-                    Native.ShowWindow(Handle, Native.SW_HIDE);
+                    // a full-screen game, video or slide show in front: only the bar, even while kept open
+                    if (!_collapsed && !_animating && !_hoverOpen && !_holdOpen && _uiReady)
+                    {
+                        _fullscreenBar = true;
+                        Collapse();
+                    }
                 }
-                else if (!full && _fullscreenHidden)
+                else if (_fullscreenBar)
                 {
-                    _fullscreenHidden = false;
-                    Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+                    _fullscreenBar = false;
+                    if (_collapsed && _settings.Pinned && !_holdOpen) Expand(false, false);   // kept open: open again, without taking the focus
+                }
+            }
+            if (now - _lastRaise >= 500 && now >= _raiseRestUntil)
+            {
+                _lastRaise = now;
+                // another window that stays on top (Task Manager, a picture-in-picture video) went over it: come back up
+                if (Native.CoveredByTopmost(Handle, Bounds))
+                {
+                    while (_raises.Count > 0 && now - _raises.Peek() > 8000) _raises.Dequeue();
+                    _raises.Enqueue(now);
+                    if (_raises.Count >= 8)
+                    {
+                        // that window keeps putting itself back on top too: taking turns would only flicker, so let it be a while
+                        _raises.Clear();
+                        _raiseRestUntil = now + 30000;
+                        Log.Write("another always-on-top window keeps going over the widget: leaving it in front for 30 s");
+                    }
+                    else Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
                 }
             }
         }
@@ -439,70 +547,26 @@ namespace SoundBoard
         private void SendView(bool settled)
         {
             if (_web == null || _web.CoreWebView2 == null || !_uiReady) return;
-            var v = new Dictionary<string, object> { { "type", "view" }, { "collapsed", _collapsed }, { "settled", settled } };
+            float scale = Scale();
+            var v = new Dictionary<string, object>
+            {
+                { "type", "view" }, { "collapsed", _collapsed }, { "settled", settled },
+                // the open widget's size: the bar draws the same glass as the widget's top (see .shell-chip)
+                { "fullWidth", Px(LogicalWidth, scale) }, { "fullHeight", Px(LogicalHeight(), scale) },
+            };
             try { _web.CoreWebView2.PostWebMessageAsJson(Json.Stringify(v)); } catch { }
         }
 
-        /// <summary>Back to the full widget straight away (while hidden, or before showing it).</summary>
-        private void ResetToFull()
-        {
-            StopAnimation();
-            _hoverOpen = false;
-            if (_fullscreenHidden) _fullscreenHidden = false;
-            if (!_collapsed) return;
-            float scale = Scale();
-            Rectangle full = FullRect(Bounds, scale);
-            _collapsed = false;
-            SetRect(full);
-            ApplySizeLimits(scale);
-            SendView(true);
-        }
-
         // ------------------------------------------------------------------------------------------
-        // Show / hide / quit
+        // Opening and quitting. It never hides: closing it (Alt+F4, the title's button) folds it up into its bar.
         // ------------------------------------------------------------------------------------------
+        /// <summary>The tray icon, or starting Sound Board again while it runs: open the widget and give it the focus.</summary>
         public void ShowWidget()
         {
-            _allowShow = true;
-            ResetToFull();
             if (!Visible) Show();
-            if (_web != null) _web.Visible = true;
-            if (_web != null && _web.CoreWebView2 != null)
-                _web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-            Activate();
-            EnsureWebView();
-            UpdateUiActive();
-            _watch.Start();
+            if (_collapsed) Expand(false, true);
+            else Activate();
             _engine.RequestPush();
-        }
-
-        public void HideWidget()
-        {
-            Hide();
-            ResetToFull();
-            _watch.Stop();
-            UpdateUiActive();
-            if (_web != null && _web.CoreWebView2 != null)
-            {
-                try
-                {
-                    _web.Visible = false;
-                    _web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
-                    var ignored = _web.CoreWebView2.TrySuspendAsync();
-                }
-                catch (Exception ex) { Log.Write("suspend: " + ex.Message); }
-            }
-            if (!_settings.TrayHintShown && _tray != null)
-            {
-                lock (_settings.Sync) _settings.TrayHintShown = true;
-                _engine.MarkSettingsDirty();
-                _tray.ShowBalloonTip(4000, "Sound Board is still listening", "It keeps pausing things in the background. Click the tray icon to open it again.", ToolTipIcon.None);
-            }
-        }
-
-        private void ToggleWidget()
-        {
-            if (Visible) HideWidget(); else ShowWidget();
         }
 
         public void Quit()
@@ -517,7 +581,7 @@ namespace SoundBoard
             if (!_quitting && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                HideWidget();
+                Collapse();
                 return;
             }
             _quitting = true;
@@ -529,6 +593,7 @@ namespace SoundBoard
         {
             if (disposing)
             {
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
                 if (_web != null) { _web.Dispose(); _web = null; }
             }
@@ -562,7 +627,7 @@ namespace SoundBoard
             Icon trayIcon = null;
             try { if (File.Exists(_paths.IconFile)) trayIcon = new Icon(_paths.IconFile, SystemInformation.SmallIconSize); } catch { }
             _tray = new NotifyIcon { Icon = trayIcon ?? SystemIcons.Application, Text = "Sound Board", ContextMenu = menu, Visible = true };
-            _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ToggleWidget(); };
+            _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowWidget(); };
         }
 
         private static bool IsStartupEnabled()
@@ -635,7 +700,7 @@ namespace SoundBoard
                         try { core.Reload(); } catch { }
                     }
                 };
-                core.Navigate("https://" + UiHost + "/index.html");
+                core.Navigate("https://" + UiHost + "/index.html" + (_collapsed ? "?view=chip" : ""));
             }
             catch (Exception ex)
             {
@@ -684,18 +749,22 @@ namespace SoundBoard
                     _engine.RequestPush();
                     break;
                 case "drag":
+                    Point dragFrom = Location;
                     Native.ReleaseCapture();
                     Native.SendMessage(Handle, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);   // returns when the drag ends
-                    if (_collapsed)
-                    {
-                        Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
-                        _anchorRight = Left + Width / 2 >= work.Left + work.Width / 2;
-                        _anchorBottom = Top + Height / 2 >= work.Top + work.Height / 2;
-                    }
-                    RememberBounds();
+                    if (Location != dragFrom) MovedByUser();
                     break;
                 case "expand":
-                    Expand(Json.Bool(msg, "hover"));
+                    bool byHover = Json.Bool(msg, "hover");
+                    Expand(byHover, !byHover);
+                    break;
+                case "minimize":                                      // the title's button: fold up into the bar now
+                    _hoverOpen = false;
+                    Collapse();
+                    break;
+                case "chipSize":                                      // the page measured its title: that is the bar
+                    int bw = (int)Json.Num(msg, "width"), bh = (int)Json.Num(msg, "height");
+                    if (bw >= 40 && bw <= 1200 && bh >= 16 && bh <= 400) SetBarSize(new Size(bw, bh));
                     break;
                 case "touch":                                         // a click inside: opened on hover or not, it stays open now
                     _hoverOpen = false;
@@ -705,15 +774,14 @@ namespace SoundBoard
                     break;
                 case "resize":
                     int ht = EdgeToHit(Json.Str(msg, "edge"));
-                    if (ht != 0)
+                    if (ht != 0 && !_collapsed)
                     {
+                        Point sizeFrom = Location;
                         Native.ReleaseCapture();
-                        Native.SendMessage(Handle, WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);
-                        RememberBounds();
+                        Native.SendMessage(Handle, WM_NCLBUTTONDOWN, new IntPtr(ht), IntPtr.Zero);   // returns when the resize ends
+                        if (Location != sizeFrom) MovedByUser();          // pulled from the top: the title moved with it
+                        RememberHeight();
                     }
-                    break;
-                case "hide":
-                    HideWidget();
                     break;
                 case "quit":
                     Quit();
@@ -741,6 +809,16 @@ namespace SoundBoard
                     _engine.HandleUiCommand(msg);
                     break;
             }
+        }
+
+        private void SetBarSize(Size size)
+        {
+            if (size == _bar) return;
+            _bar = size;
+            if (!_collapsed || _animating) return;
+            Rectangle work = Screen.FromRectangle(BarRect()).WorkingArea;
+            _home = Placement.KeepOn(_home, _bar, work);
+            SetRect(BarRect());
         }
 
         private static int EdgeToHit(string edge)

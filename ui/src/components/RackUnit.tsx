@@ -20,6 +20,8 @@ interface Props {
   duckedByLabel?: string;
   /** just the name of what it waits for ("Instagram"), when "Instagram reel" doesn't fit */
   duckedByName?: string;
+  /** the shortest way to name it, by its number in the rack ("tab 01"), for when nothing else fits */
+  duckedByNumber?: string;
   onBypass: (value: boolean) => void;
   onFocus: () => void;
   onVolume: (value: number) => void;
@@ -31,7 +33,7 @@ const keepOut = {
   onKeyDown: (e: React.KeyboardEvent) => e.stopPropagation(),
 };
 
-export function RackUnit({ source, display, index, tone, history, duckedByLabel, duckedByName, onBypass, onFocus, onVolume }: Props) {
+export function RackUnit({ source, display, index, tone, history, duckedByLabel, duckedByName, duckedByNumber, onBypass, onFocus, onVolume }: Props) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: source.key });
 
   const hold = holdOf(source);
@@ -46,13 +48,15 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
 
   const above = duckedByLabel ?? "the one above";
   const aboveShort = duckedByName ?? above;
+  // each wording from the longest to the shortest; Fit shows the first that fits
+  const say = (f: (who: string) => string) => [f(above), f(aboveShort), ...(duckedByNumber ? [f(duckedByNumber)] : [])];
   let detail: React.ReactNode;
   let detailTitle: string | undefined;
   if (hold === "paused") {
     detail = (
       <span className="flex min-w-0 items-center gap-1 text-duck">
         <Pause className="size-3 flex-none fill-current" />
-        <Fit options={[`Paused for ${above}`, `Paused for ${aboveShort}`]} />
+        <Fit options={say((w) => `Paused for ${w}`)} />
       </span>
     );
     detailTitle = `Paused while ${above} plays. It plays again, fading back in, when that stops.`;
@@ -60,14 +64,14 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
     detail = (
       <span className="flex min-w-0 items-center gap-1 text-duck">
         <VolumeX className="size-3 flex-none" />
-        <Fit options={[`Muted for ${above}`, `Muted for ${aboveShort}`]} />
+        <Fit options={say((w) => `Muted for ${w}`)} />
       </span>
     );
     detailTitle = "This one can't be paused, so it is muted instead, and comes back when the one above stops.";
   } else if (hold === "fading") {
-    detail = <Fit className="text-duck" options={[`Pausing for ${above}…`, `Pausing for ${aboveShort}…`]} />;
+    detail = <Fit className="text-duck" options={say((w) => `Pausing for ${w}…`)} />;
   } else if (source.ducked) {
-    detail = <Fit className="text-duck/90" options={[`Waits while ${above} plays`, `Waits for ${aboveShort}`]} />;
+    detail = <Fit className="text-duck/90" options={[`Waits while ${above} plays`, ...say((w) => `Waits for ${w}`).slice(1)]} />;
   } else if (display.detail) {
     detail = <Hang text={display.detail} />;
   } else if (source.type === "app" && source.browser) {
@@ -83,9 +87,9 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
 
   const canLevel = source.type === "app" || source.levelSupported !== false;
   const volume = source.volume ?? 1;
-  const volumeTitle = canLevel
-    ? `${display.name} volume: ${Math.round(volume * 100)}%`
-    : "Update the browser connector to set a volume for each site";
+  // a tab's own volume; new tabs of its site start at the last one set
+  const volumeName = source.type === "site" ? `${display.name} tab volume` : `${display.name} volume`;
+  const volumeTitle = canLevel ? `${volumeName}: ${Math.round(volume * 100)}%` : "Update the browser connector to set a volume for each tab";
 
   return (
     <div
@@ -162,7 +166,7 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
       <VolumeSlider
         value={volume}
         onChange={onVolume}
-        label={`${display.name} volume`}
+        label={volumeName}
         title={volumeTitle}
         disabled={!canLevel}
         size="sm"

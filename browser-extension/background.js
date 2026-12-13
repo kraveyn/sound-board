@@ -7,10 +7,11 @@
 // Messages (JSON over a WebSocket on 127.0.0.1)
 //   to the app:   hello, tabs, result, access, updating, updateFailed, pong
 //   from the app: welcome, ping, tab, levels, focus, update, askAccess
+//   from its own pages (content.js): tabLevel, which asks for the volume this tab was given on its row
 
 const B = globalThis.browser || globalThis.chrome;
 const PROTOCOL = 2;
-const FEATURES = ['tabs', 'focus', 'mute', 'page', 'levels', 'update', 'access'];
+const FEATURES = ['tabs', 'focus', 'mute', 'page', 'levels', 'update', 'access', 'tabLevels'];
 const PORTS = [47731, 47732, 47733, 47734];
 const LINGER_MS = 30 * 60 * 1000;      // a tab that played recently stays listed (as idle) this long
 const ALARM = 'soundboard-reconnect';
@@ -137,7 +138,7 @@ async function handle(msg) {
       await runTab(msg);
       break;
     case 'levels':
-      await setLevels(msg.levels, true);
+      await setLevels(msg.levels, !!msg.keep);
       break;
     case 'focus':
       try {
@@ -227,7 +228,8 @@ async function page(tabId, op, args = []) {
 // ---------------------------------------------------------------------------------------------
 // Requests from the app for one tab: a list of steps, run in order, answered with each step's result and the
 // tab's state afterwards. Steps: hold [ms] (fade out what plays), pause, release [ms] (play what we paused and
-// fade it up), rise [ms] (from silence up), reset, state, level [0..1], mute, unmute.
+// fade it up), rise [ms] (from silence up), reset, state, level [0..1], tabLevel [0..1] (the tab's own volume, which
+// it keeps through reloads while it stays on the same site), mute, unmute.
 // ---------------------------------------------------------------------------------------------
 const PAGE_STEPS = new Set(['hold', 'pause', 'release', 'rise', 'reset', 'state', 'level']);
 const touched = new Set();              // tabs whose page we turned down or paused: let go of them if the app goes away
@@ -237,6 +239,19 @@ function saveTouched() {
 }
 
 async function runStep(tabId, op, arg) {
+  if (op === 'tabLevel') {
+    const n = Number(arg);
+    if (!Number.isFinite(n)) return null;
+    await loadState();                  // the other tabs' own volumes first, so saving keeps them
+    let tab;
+    try { tab = await B.tabs.get(tabId); } catch (e) { return null; }
+    const host = hostKey(tab.url || tab.pendingUrl);
+    if (!host) return null;
+    const v = Math.round(Math.max(0, Math.min(1, n)) * 100) / 100;
+    tabLevels[tabId] = { host, v };
+    saveTabLevels();
+    return page(tabId, 'level', [v]);
+  }
   if (op === 'mute' || op === 'unmute') {
     try {
       const tab = await B.tabs.get(tabId);
@@ -286,11 +301,25 @@ async function releaseAll() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Levels for sites, set with each source's own volume bar in the app
+// Volumes, set with each row's own volume bar in the app. A site has a level its new tabs and pages start at; a tab
+// that was given a volume of its own keeps that one, through reloads, for as long as it stays on the same site.
 // ---------------------------------------------------------------------------------------------
 let levels = {};                        // host -> 0..1 (missing = full)
+let tabLevels = {};                     // tabId -> { host, v }: a tab's own volume
 
-async function setLevels(next, all) {
+function saveTabLevels() {
+  B.storage.session.set({ tabLevels }).catch(() => {});
+}
+
+// The volume a tab was given on its own row, or null (then its site's level counts).
+function ownLevel(tab) {
+  const e = tab && tabLevels[tab.id];
+  return e && e.host === hostKey(tab.url || tab.pendingUrl) ? e.v : null;
+}
+
+// keep: the site's level changed for its next tabs and pages, while the tabs open now keep the level they have (the app
+// just gave one of them its own volume). Otherwise every open tab of a site takes the site's level, unless it has its own.
+async function setLevels(next, keep) {
   const clean = {};
   for (const [h, v] of Object.entries(next || {})) {
     const n = Number(v);
@@ -300,14 +329,20 @@ async function setLevels(next, all) {
   const prev = levels;
   levels = clean;
   await B.storage.local.set({ levels: clean }).catch(() => {});   // pages read it as they load (content.js)
-  const hosts = new Set([...Object.keys(prev), ...Object.keys(clean)].filter((h) => all ? h in clean || prev[h] !== clean[h] : prev[h] !== clean[h]));
-  if (hosts.size === 0 || !(await hasAccess())) return;
+  const hosts = new Set([...Object.keys(prev), ...Object.keys(clean)].filter((h) => keep ? prev[h] !== clean[h] : h in clean || prev[h] !== clean[h]));
+  if (hosts.size === 0) return;
   const tabs = await B.tabs.query({});
-  await Promise.all(
-    tabs
-      .filter((t) => hosts.has(hostKey(t.url || t.pendingUrl)))
-      .map((t) => page(t.id, 'level', [clean[hostKey(t.url || t.pendingUrl)] ?? 1])),
-  );
+  const affected = tabs.filter((t) => hosts.has(hostKey(t.url || t.pendingUrl)) && ownLevel(t) === null);
+  if (keep) {
+    for (const t of affected) tabLevels[t.id] = { host: hostKey(t.url || t.pendingUrl), v: prev[hostKey(t.url || t.pendingUrl)] ?? 1 };
+    if (affected.length) {
+      saveTabLevels();
+      scheduleSnapshot(0);
+    }
+    return;
+  }
+  if (!(await hasAccess())) return;
+  await Promise.all(affected.map((t) => page(t.id, 'level', [clean[hostKey(t.url || t.pendingUrl)] ?? 1])));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -348,7 +383,12 @@ async function ensureScripts() {
 async function onAccessChanged() {
   const ok = await ensureScripts();
   send({ type: 'access', sites: ok });
-  if (ok) await setLevels(levels, true);
+  if (ok) {
+    await setLevels(levels, false);
+    // tabs that have a volume of their own get it in their pages too
+    const tabs = await B.tabs.query({}).catch(() => []);
+    await Promise.all(tabs.filter((t) => ownLevel(t) !== null).map((t) => page(t.id, 'level', [ownLevel(t)])));
+  }
   scheduleSnapshot(0);
 }
 
@@ -403,8 +443,9 @@ function loadState() {
   if (!loading) {
     loading = (async () => {
       try {
-        const s = await B.storage.session.get(['lastAudible', 'touched', 'held']);
+        const s = await B.storage.session.get(['lastAudible', 'touched', 'held', 'tabLevels']);
         lastAudible = Object.assign({}, s.lastAudible || {}, lastAudible);
+        if (s.tabLevels && typeof s.tabLevels === 'object') tabLevels = Object.assign({}, s.tabLevels, tabLevels);
         for (const id of s.touched || []) touched.add(Number(id));
         for (const id of Object.keys(s.held || {})) touched.add(Number(id));   // left by connector 0.3
       } catch (e) {}
@@ -437,6 +478,7 @@ async function snapshot() {
     if (t.audible) lastAudible[t.id] = now;
     const heard = lastAudible[t.id];
     if (!t.audible && !byUs && !touched.has(t.id) && !(heard && now - heard < LINGER_MS)) continue;
+    const own = ownLevel(t);
     out.push({
       id: t.id,
       windowId: t.windowId,
@@ -448,9 +490,13 @@ async function snapshot() {
       mutedByUs: byUs,
       active: !!t.active,
       lastAudible: heard || 0,
+      ...(own !== null ? { level: own } : {}),
     });
   }
   for (const id of Object.keys(lastAudible)) if (!openIds.has(id)) delete lastAudible[id];
+  let dropped = false;
+  for (const id of Object.keys(tabLevels)) if (!openIds.has(id)) { delete tabLevels[id]; dropped = true; }
+  if (dropped) saveTabLevels();
   for (const id of [...touched]) if (!openIds.has(String(id))) touched.delete(id);
   B.storage.session.set({ lastAudible, touched: [...touched] }).catch(() => {});
   return out;
@@ -485,7 +531,18 @@ B.tabs.onUpdated.addListener((tabId, info) => {
 B.tabs.onRemoved.addListener((tabId) => {
   delete lastAudible[tabId];
   if (touched.delete(tabId)) saveTouched();
+  if (tabLevels[tabId]) {
+    delete tabLevels[tabId];
+    saveTabLevels();
+  }
   scheduleSnapshot(0);
+});
+
+// A page of a tab that has its own volume asks for it as it starts (content.js), so a reload doesn't lose it.
+B.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || msg.type !== 'tabLevel' || !sender || sender.id !== B.runtime.id || !sender.tab) return false;
+  loadState().then(() => reply({ level: ownLevel(sender.tab) }), () => reply({ level: null }));
+  return true;                          // answers once the state is loaded
 });
 B.tabs.onReplaced.addListener(() => scheduleSnapshot(0));
 

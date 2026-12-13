@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import type { EngineState, HostEnv, ViewChange } from "./types";
 
-/** full: the widget. leaving: fading out before the window shrinks. chip: the small chip. entering: the window is growing back. */
+/** full: the widget. leaving: all but the title fades before the window folds up around it. chip: the bar (the title
+ *  alone). entering: the window is opening again from the bar, with only the title showing until it has its size. */
 export type View = "full" | "leaving" | "chip" | "entering";
 
 function viewOf(v: Pick<ViewChange, "collapsed" | "settled">): View {
@@ -23,7 +24,10 @@ export function meterLevel(peak: number) {
 export function useEngine() {
   const [state, setState] = useState<EngineState | null>(null);
   const [env, setEnv] = useState<HostEnv | null>(null);
-  const [view, setView] = useState<View>("full");
+  // started with Windows, the window starts as its bar (the host asks for ?view=chip)
+  const [view, setView] = useState<View>(() => (new URLSearchParams(window.location.search).get("view") === "chip" ? "chip" : "full"));
+  // the open widget's size in the screen's pixels, for the bar's glass
+  const [full, setFull] = useState<{ width: number; height: number } | null>(null);
   // the last few meter readings for each source, oldest first
   const history = useRef(new Map<string, number[]>());
 
@@ -49,11 +53,12 @@ export function useEngine() {
         if (msg.collapsed !== undefined) setView(viewOf({ collapsed: msg.collapsed, settled: true }));
       } else if (msg.type === "view") {
         setView(viewOf(msg));
+        if (msg.fullWidth && msg.fullHeight) setFull({ width: msg.fullWidth, height: msg.fullHeight });
       }
     });
     bridge.send({ type: "ready" });
     return off;
   }, []);
 
-  return { state, env, view, history: history.current };
+  return { state, env, view, full, history: history.current };
 }

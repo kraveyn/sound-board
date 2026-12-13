@@ -39,21 +39,33 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
   }
 
   if (state.leader) {
-    const paused = sources.filter((s) => s.ducked && holdOf(s) !== "muted" && holdOf(s) !== null).map((s) => name(s.key));
-    const muted = sources.filter((s) => s.ducked && holdOf(s) === "muted").map((s) => name(s.key));
+    // other tabs of the site that plays are "the other YouTube tab", not "YouTube" again
+    const leader = sources.find((s) => s.key === state.leader);
+    const site = leader?.type === "site" ? name(leader.key) : null;
+    const names = (list: Source[]) => {
+      const same = list.filter((s) => s.type === "site" && name(s.key) === site).length;
+      const out = same ? [same === 1 ? `the other ${site} tab` : `${same} other ${site} tabs`] : [];
+      for (const s of list) if (!(s.type === "site" && name(s.key) === site)) out.push(name(s.key));
+      return out;
+    };
+    const pausedSources = sources.filter((s) => s.ducked && holdOf(s) !== "muted" && holdOf(s) !== null);
+    const mutedSources = sources.filter((s) => s.ducked && holdOf(s) === "muted");
+    const paused = names(pausedSources);
+    const muted = names(mutedSources);
     if (paused.length === 0 && muted.length === 0) {
       return { tone: "live", title: `${label(state.leader)} playing`, detail: "Anything below it waits its turn.", shorter: ["Below it waits its turn."] };
     }
     const parts: string[] = [];
     const counts: string[] = [];
-    if (paused.length) { parts.push(`${listNames(paused)} paused`); counts.push(`${paused.length} paused`); }
-    if (muted.length) { parts.push(`${listNames(muted)} muted`); counts.push(`${muted.length} muted`); }
-    const named = parts.join(", ");
+    if (paused.length) { parts.push(`${listNames(paused)} paused`); counts.push(`${pausedSources.length} paused`); }
+    if (muted.length) { parts.push(`${listNames(muted)} muted`); counts.push(`${mutedSources.length} muted`); }
+    const joined = parts.join(", ");
+    const named = joined.charAt(0).toUpperCase() + joined.slice(1);
     return {
       tone: "hold",
       title: `${label(state.leader)} playing`,
       detail: `${named} until it stops`,
-      shorter: paused.length + muted.length > 1 ? [named, `${counts.join(", ")} until it stops`, counts.join(", ")] : [named],
+      shorter: pausedSources.length + mutedSources.length > 1 ? [named, `${counts.join(", ")} until it stops`, counts.join(", ")] : [named],
     };
   }
 

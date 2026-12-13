@@ -142,6 +142,70 @@ internal static class Tests
         Check(!a.Reached && !a.TabKnown, "driver: a page it couldn't reach");
     }
 
+    // ---- each browser tab its own row, placed by its site ----
+    private static void TabRowTests()
+    {
+        string a = Keys.ForTab("Opera GX", 12), b = Keys.ForTab("Opera GX", 34), y = Keys.ForSite("youtube.com");
+        Check(a == "tab:Opera GX#12" && Keys.IsTab(a) && !Keys.IsTab(y) && !Keys.IsTab("app:spotify.exe"), "tab rows: a key for each tab");
+        Check(Keys.TabBrowser(a) == "Opera GX" && Keys.TabBrowser("tab:Chrome#5@3") == "Chrome" && Keys.TabBrowser(y) == null, "tab rows: the browser a tab belongs to");
+
+        var order = new List<string> { "app:discord.exe", "app:spotify.exe" };
+        Check(Keys.PlaceTab(order, y, a, false), "tab rows: the first tab of a site is a new site");
+        Check(order.SequenceEqual(new[] { y, a, "app:discord.exe", "app:spotify.exe" }), "tab rows: a new site goes on top, its tab right below its marker");
+        Check(!Keys.PlaceTab(order, y, b, false), "tab rows: a second tab of the site is not a new site");
+        Check(order.SequenceEqual(new[] { y, b, a, "app:discord.exe", "app:spotify.exe" }), "tab rows: the newest tab of a site goes above its other tabs, so it pauses them");
+        Check(!Keys.PlaceTab(order, y, b, false) && order.Count(k => k == b) == 1, "tab rows: placing a tab twice changes nothing");
+
+        string m = Keys.ForTab("Opera GX", 7), music = Keys.ForSite("radio.garden");
+        Keys.PlaceTab(order, music, m, true);
+        Check(order.Skip(order.Count - 2).SequenceEqual(new[] { music, m }), "tab rows: a new music site goes last");
+
+        // the site was put below Spotify before: its next tab goes there too
+        order = new List<string> { "app:spotify.exe", y, a };
+        Keys.PlaceTab(order, y, b, false);
+        Check(order.SequenceEqual(new[] { "app:spotify.exe", y, b, a }), "tab rows: a site's next tab goes where the person put the site");
+
+        Func<string, string> siteOf = k => k == a || k == b ? y : k == m ? music : null;
+        // dragged the only YouTube tab below Spotify: the site's marker follows it
+        order = Keys.MergeOrder(new List<string> { y, a, "app:spotify.exe" }, new[] { "app:spotify.exe", a });
+        Check(Keys.SettleAnchors(order, siteOf, new[] { "app:spotify.exe", a }), "tab rows: moving a site's top tab moves its marker");
+        Check(order.SequenceEqual(new[] { "app:spotify.exe", y, a }), "tab rows: the marker sits right above the site's top tab");
+        Check(!Keys.SettleAnchors(order, siteOf), "tab rows: a settled marker stays put");
+
+        // the top YouTube tab closed: the marker keeps the site's place until the person moves the site's tabs
+        order = new List<string> { y, "app:spotify.exe", b };
+        Check(!Keys.SettleAnchors(order, siteOf, new[] { "app:discord.exe" }) && order[0] == y, "tab rows: a marker left by a closed tab stays when other rows move");
+        Keys.SettleAnchors(order, siteOf, new[] { b });
+        Check(order.SequenceEqual(new[] { "app:spotify.exe", y, b }), "tab rows: ...and follows the site's tab once that is moved");
+
+        var keys = new List<string> { y, a, "tab:Firefox#3", b, "app:spotify.exe" };
+        Check(Keys.DropGoneTabs(keys, "Opera GX", new HashSet<string> { b }) == 1, "tab rows: a closed tab leaves the rack");
+        Check(keys.SequenceEqual(new[] { y, "tab:Firefox#3", b, "app:spotify.exe" }), "tab rows: other browsers' tabs, the site markers and apps stay");
+
+        // two tabs of one site playing at once: the higher one pauses the lower one
+        var r = DuckPlanner.Plan(new[] { Item(b, true), Item(a, true), Item("app:spotify.exe", true) }, true);
+        Check(r.Duck[a] && r.Duck["app:spotify.exe"] && !r.Duck[b] && r.DuckedBy[a] == b, "tab rows: the newer tab of a site pauses the older one");
+    }
+
+    // ---- the widget opens from its bar, its title in place ----
+    private static void PlacementTests()
+    {
+        var work = new System.Drawing.Rectangle(0, 0, 1920, 1080);
+        var widget = new System.Drawing.Size(352, 560);
+        var bar = new System.Drawing.Size(159, 48);
+        Func<int, int, System.Drawing.Rectangle> fit = (x, yy) => Placement.Fit(new System.Drawing.Point(x, yy), widget, work);
+        Check(fit(766, 300) == new System.Drawing.Rectangle(766, 300, 352, 560), "placement: room to open: the title doesn't move");
+        Check(fit(1800, 300).X == 1920 - 352 && fit(1800, 300).Y == 300, "placement: near the right edge it moves left just enough");
+        Check(fit(-40, 300).X == 0, "placement: past the left edge it moves right just enough");
+        Check(fit(766, 900).Y == 1080 - 560 && fit(766, 900).X == 766, "placement: near the bottom it moves up just enough");
+        Check(fit(1900, 1070) == new System.Drawing.Rectangle(1920 - 352, 1080 - 560, 352, 560), "placement: in the corner it moves both ways");
+        Check(Placement.Fit(new System.Drawing.Point(10, 10), new System.Drawing.Size(352, 1400), work).Height == 1080, "placement: taller than the screen, it gets as tall as the screen");
+        var right = new System.Drawing.Rectangle(1920, 0, 1280, 1024);   // a second screen to the right
+        Check(Placement.Fit(new System.Drawing.Point(3150, 100), widget, right).X == 1920 + 1280 - 352, "placement: on a second screen too");
+        Check(Placement.KeepOn(new System.Drawing.Point(1850, 1060), bar, work) == new System.Drawing.Point(1920 - 159, 1080 - 48), "placement: the bar stays whole on screen");
+        Check(Placement.KeepOn(new System.Drawing.Point(500, 500), bar, work) == new System.Drawing.Point(500, 500), "placement: a bar on screen stays put");
+    }
+
     private static int Main()
     {
         // ---- planner ----
@@ -300,6 +364,9 @@ internal static class Tests
 
         var merged = Keys.MergeOrder(new[] { "a", "hidden1", "b", "c", "hidden2" }, new[] { "c", "a", "b" });
         Check(merged.SequenceEqual(new[] { "c", "hidden1", "a", "b", "hidden2" }), "reorder keeps hidden sources in their slots");
+
+        TabRowTests();
+        PlacementTests();
 
         Console.WriteLine(_failed == 0 ? "All " + _passed + " checks passed." : _failed + " failed, " + _passed + " passed.");
         return _failed == 0 ? 0 : 1;

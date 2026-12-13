@@ -37,6 +37,7 @@ namespace SoundBoard
         public string Title, Url, Favicon, Browser, BrowserKey, Key;
         public string Hold;          // what the connector is doing to it: fading | paused | muted | left | null
         public bool Audible, Muted, MutedByUs, Active;
+        public double OwnLevel = -1; // its own volume, set on its row (connector 0.5+ remembers it); -1 = the site's
 
         /// <summary>Paused, muted or on its way there because of Sound Board, so it will play again once let go.</summary>
         public bool HeldByUs { get { return MutedByUs || Hold == "paused" || Hold == "muted" || Hold == "fading"; } }
@@ -56,10 +57,12 @@ namespace SoundBoard
         public List<TabInfo> Tabs = new List<TabInfo>();
     }
 
-    /// <summary>One row of the rack: a desktop app (all of its audio sessions) or a website (all of its tabs).</summary>
+    /// <summary>One row of the rack: a desktop app (all of its audio sessions) or one browser tab (type "site").</summary>
     internal sealed class Identity
     {
         public string Key, Type, Name, Exe, ExePath, Host, IconUrl, Subtitle, DuckedBy;
+        public string SiteKey;       // a tab's site ("site:youtube.com"): where the site's new tabs go, and what they start with
+        public double OwnLevel = -1, OwnLevelAt = double.NegativeInfinity;   // a tab's volume just set on its row
         public bool Music, Present, Ducked, Playing, AnyActiveSession, IconTried;
         public int SessionCount;
         public float RawLevel, Level;
@@ -81,6 +84,8 @@ namespace SoundBoard
     {
         private const int TickMs = 50;
         private const double DevicesEveryMs = 4000, ScanEveryMs = 1000, TitlesEveryMs = 2000, PushEveryMs = 100;
+        private const double BarPushEveryMs = 400;                  // while the widget is only its bar: it shows one light
+        private const double OwnLevelTrustMs = 3000;                // a tab's volume set here wins over older lists from the browser
         private const double PingEveryMs = 20000, SaveDelayMs = 800, IgnoredResetMs = 60000;
         private const float PeakThreshold = 0.0015f;                 // about -56 dBFS
         private const double AppAttackMs = 50, AppHoldMs = 1500, SiteHoldMs = 500;
@@ -103,6 +108,8 @@ namespace SoundBoard
 
         /// <summary>Set by the window: only build UI snapshots while someone can see them.</summary>
         public volatile bool UiActive;
+        /// <summary>Set by the window while it is only its bar: snapshots come less often.</summary>
+        public volatile bool UiCollapsed;
         /// <summary>Watch only: plan as usual but never touch a volume, a player or a tab (the sandbox copy).</summary>
         public bool Passive;
         /// <summary>With Passive, for testing the connector: browser tabs are paused and muted for real, while apps are
@@ -248,7 +255,7 @@ namespace SoundBoard
                     PlanTick(now, dt);
                     if (now - lastTitles >= TitlesEveryMs) { RefreshTitles(); lastTitles = now; }
                     if (now - lastPing >= PingEveryMs) { PingBrowsers(); lastPing = now; }
-                    if (_pushRequested || (UiActive && now - lastPush >= PushEveryMs))
+                    if (_pushRequested || (UiActive && now - lastPush >= (UiCollapsed ? BarPushEveryMs : PushEveryMs)))
                     {
                         _pushRequested = false;
                         Push();
@@ -599,10 +606,14 @@ namespace SoundBoard
         {
             if (!_settings.Order.Contains(id.Key))
             {
-                _settings.Order.Insert(Keys.InsertIndex(_settings.Order, id.Music), id.Key);
-                _settings.Unacked.Add(id.Key);
+                if (id.SiteKey != null) PlaceNewTab(id);
+                else
+                {
+                    _settings.Order.Insert(Keys.InsertIndex(_settings.Order, id.Music), id.Key);
+                    _settings.Unacked.Add(id.Key);
+                    Log.Write("new source " + id.Key + (id.Music ? " (music, placed last)" : " (placed first)"));
+                }
                 _settingsDirty = true;
-                Log.Write("new source " + id.Key + (id.Music ? " (music, placed last)" : " (placed first)"));
             }
             if (id.Type == "app" && !id.IconTried)
             {
@@ -610,6 +621,17 @@ namespace SoundBoard
                 id.IconUrl = ExtractIcon(id);
             }
             _pushRequested = true;
+        }
+
+        /// <summary>A tab seen for the first time, or one that went to another site: it goes on top of its site's other
+        /// tabs, wherever the person put that site, and does what the site does (exempt or not). Only a new site counts as new.</summary>
+        private void PlaceNewTab(Identity id)
+        {
+            bool newSite = Keys.PlaceTab(_settings.Order, id.SiteKey, id.Key, id.Music);
+            if (newSite) _settings.Unacked.Add(id.Key);
+            if (_settings.Exempt.Contains(id.SiteKey)) _settings.Exempt.Add(id.Key);
+            _settingsDirty = true;
+            Log.Write("new tab " + id.Key + " on " + id.Host + (newSite ? " (a new site, " + (id.Music ? "placed last)" : "placed first)") : ""));
         }
 
         /// <summary>The app's player in Windows' media controls, if it has one. A playing one wins over a paused one.</summary>
@@ -994,6 +1016,9 @@ namespace SoundBoard
         {
             if (id.Type == "site")
             {
+                if (id.OwnLevel >= 0 && _now - id.OwnLevelAt < OwnLevelTrustMs) return id.OwnLevel;   // just set: the browser's list catches up
+                var tab = id.Tabs.FirstOrDefault();
+                if (tab != null && tab.OwnLevel >= 0) return tab.OwnLevel;
                 double lv;
                 return id.Host != null && _settings.SiteLevels.TryGetValue(id.Host, out lv) ? lv : 1.0;
             }
@@ -1077,7 +1102,11 @@ namespace SoundBoard
                 case "reorder":
                     var keys = Json.Arr(msg, "keys").Select(o => Convert.ToString(o, CultureInfo.InvariantCulture)).Where(k => k != null && _ids.ContainsKey(k)).ToList();
                     if (keys.Count == 0) break;
+                    var shown = new HashSet<string>(keys);
+                    var before = _settings.Order.Where(shown.Contains).ToList();
                     _settings.Order = Keys.MergeOrder(_settings.Order, keys);
+                    // a site whose top tab was moved: its next tab goes where that tab was put
+                    Keys.SettleAnchors(_settings.Order, SiteOf, new HashSet<string>(keys.Where((k, i) => before.IndexOf(k) != i)));
                     foreach (var k in keys) _settings.Unacked.Remove(k);
                     _settingsDirty = true;
                     break;
@@ -1087,7 +1116,11 @@ namespace SoundBoard
                     break;
                 case "setExempt":
                     if (key == null) break;
-                    if (Json.Bool(msg, "value")) _settings.Exempt.Add(key); else _settings.Exempt.Remove(key);
+                    bool exempt = Json.Bool(msg, "value");
+                    var keysToSet = new List<string> { key };
+                    Identity ex;
+                    if (_ids.TryGetValue(key, out ex) && ex.SiteKey != null) keysToSet.Add(ex.SiteKey);   // the site's new tabs follow
+                    foreach (var k in keysToSet) { if (exempt) _settings.Exempt.Add(k); else _settings.Exempt.Remove(k); }
                     _settingsDirty = true;
                     break;
                 case "ack":
@@ -1136,7 +1169,7 @@ namespace SoundBoard
         {
             Identity id;
             if (v < 0 || key == null || !_ids.TryGetValue(key, out id)) return;
-            if (Passive) return;
+            if (Passive && !(TabsOnly && id.Type == "site")) return;   // a test copy only turns its test tabs up and down
             if (id.Type == "app")
             {
                 foreach (var s in _sessions.Values)
@@ -1153,9 +1186,35 @@ namespace SoundBoard
                 return;
             }
             if (id.Host == null) return;
+            // The site remembers it: its next tabs and pages start at this level.
             if (v >= 1) _settings.SiteLevels.Remove(id.Host); else _settings.SiteLevels[id.Host] = v;
             _settingsDirty = true;
-            SendLevels(null);
+            var tab = id.Tabs.FirstOrDefault();
+            BrowserConn c = null;
+            if (tab != null) _conns.TryGetValue(tab.Conn, out c);
+            if (c != null && TabLevels(c))
+            {
+                // This tab only: the site's other open tabs keep the level they have.
+                SendLevels(null, true);
+                id.OwnLevel = v;
+                id.OwnLevelAt = _now;
+                tab.OwnLevel = v;
+                _server.Send(c.Id, Json.Stringify(new Dictionary<string, object>
+                {
+                    { "type", "tab" }, { "id", 0 }, { "tabId", tab.Id }, { "steps", new List<object[]> { new object[] { "tabLevel", v } } },
+                }));
+            }
+            else SendLevels(null, false);   // a connector from before 0.5 has one level for a whole site
+        }
+
+        /// <summary>The connector keeps a volume for each tab (0.5 and later).</summary>
+        private static bool TabLevels(BrowserConn c) { return c.Protocol >= 2 && c.Features.Contains("tabLevels") && c.SiteAccess; }
+
+        /// <summary>The site an open tab's row belongs to, or null.</summary>
+        private string SiteOf(string key)
+        {
+            Identity id;
+            return _ids.TryGetValue(key, out id) ? id.SiteKey : null;
         }
 
         private void SetMaster(double v, bool? muted)
@@ -1173,12 +1232,16 @@ namespace SoundBoard
             catch (Exception ex) { Log.Write("output volume: " + ex.Message); }
         }
 
-        /// <summary>Tells connectors (one, or all) the levels set for sites. Each page applies its own as it loads.</summary>
-        private void SendLevels(BrowserConn only)
+        /// <summary>Tells connectors (one, or all) the levels set for sites. Each page applies its own as it loads. keep: the
+        /// tabs already open keep the level they have (a tab's own volume was just set); otherwise every open tab of a site
+        /// takes the site's level, except one with a volume of its own.</summary>
+        private void SendLevels(BrowserConn only, bool keep = false)
         {
             if (_server == null) return;
             var levels = _settings.SiteLevels.ToDictionary(kv => kv.Key, kv => (object)kv.Value);
-            string json = Json.Stringify(new Dictionary<string, object> { { "type", "levels" }, { "levels", levels } });
+            var body = new Dictionary<string, object> { { "type", "levels" }, { "levels", levels } };
+            if (keep) body["keep"] = true;
+            string json = Json.Stringify(body);
             foreach (var c in _conns.Values)
                 if (c.Hello && (c.Pauses || c.Protocol >= 2) && (only == null || c == only)) _server.Send(c.Id, json);
         }
@@ -1295,6 +1358,7 @@ namespace SoundBoard
                     Active = Json.Bool(d, "active"),
                     Hold = HoldOf(Json.Str(d, "hold")),
                     Browser = c.Name,
+                    OwnLevel = Json.Get(d, "level") != null ? Level.Clamp(Json.Num(d, "level", -1), -1) : -1,
                 });
             }
             return list;
@@ -1321,9 +1385,12 @@ namespace SoundBoard
             return v.Major > major || (v.Major == major && v.Minor >= minor);
         }
 
+        /// <summary>Every tab the connectors list gets a row of its own. A tab that closes (or stays quiet for long, so its
+        /// browser stops listing it) leaves the rack and its slot; the site's marker keeps the place for its next tab.</summary>
         private void RebuildTabs()
         {
             foreach (var id in _ids.Values) if (id.Type == "site") id.Tabs.Clear();
+            var live = new HashSet<string>();
             foreach (var c in _conns.Values)
             {
                 if (!c.Hello) continue;
@@ -1331,18 +1398,47 @@ namespace SoundBoard
                 foreach (var t in c.Tabs)
                 {
                     string host = Keys.HostOf(t.Url) ?? "page";
-                    string key = Keys.ForSite(host);
+                    string key = Keys.ForTab(c.Name, t.Id);
+                    if (live.Contains(key)) key += "@" + c.Id;      // two connectors that call themselves the same (rare)
+                    live.Add(key);
                     Identity id;
                     if (!_ids.TryGetValue(key, out id))
                     {
-                        id = new Identity { Key = key, Type = "site", Host = host, Name = host, Music = Keys.IsMusicSite(host) };
+                        id = new Identity { Key = key, Type = "site" };
                         _ids[key] = id;
+                    }
+                    if (id.Host != host)
+                    {
+                        bool wentElsewhere = id.Host != null;
+                        id.Host = host;
+                        id.Name = host;
+                        id.Music = Keys.IsMusicSite(host);
+                        id.SiteKey = Keys.ForSite(host);
+                        if (wentElsewhere)
+                        {
+                            // the tab went to another site: it is that site's newest tab now, wherever that site is
+                            id.OwnLevel = -1;
+                            _settings.Exempt.Remove(key);
+                            _settings.Unacked.Remove(key);
+                            if (_settings.Order.Remove(key)) PlaceNewTab(id);
+                        }
                     }
                     t.Key = key;
                     t.BrowserKey = browserKey;
                     id.Tabs.Add(t);
                 }
             }
+            foreach (var gone in _ids.Values.Where(i => i.Type == "site" && i.Tabs.Count == 0).Select(i => i.Key).ToList()) _ids.Remove(gone);
+            // forget the slots of tabs a connected browser no longer lists; a browser that is away keeps its own for now
+            bool dirty = false;
+            foreach (var name in _conns.Values.Where(c => c.Hello).Select(c => c.Name).Distinct().ToList())
+            {
+                if (Keys.DropGoneTabs(_settings.Order, name, live) > 0) dirty = true;
+                if (_settings.Exempt.RemoveWhere(k => Keys.IsTab(k) && Keys.TabBrowser(k) == name && !live.Contains(k)) > 0) dirty = true;
+                if (_settings.Unacked.RemoveWhere(k => Keys.IsTab(k) && Keys.TabBrowser(k) == name && !live.Contains(k)) > 0) dirty = true;
+            }
+            if (dirty) _settingsDirty = true;
+
             _hiddenApps = new HashSet<string>(_conns.Values.Where(c => c.Hello && c.Exe != null).Select(c => Keys.ForApp(c.Exe)));
             var open = new HashSet<string>(_conns.Values.SelectMany(c => c.Tabs.Select(t => c.Id + ":" + t.Id)));
             foreach (var gone in _tabRequests.Keys.Where(k => !open.Contains(k)).ToList()) _tabRequests.Remove(gone);

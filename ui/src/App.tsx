@@ -35,7 +35,7 @@ function EmptyRack({ guiding }: { guiding: boolean }) {
 }
 
 export default function App() {
-  const { state, env, view, history } = useEngine();
+  const { state, env, view, full, history } = useEngine();
   const [introDone, setIntroDone] = useState(false);
   const [step, setStep] = useState<"listen" | "arrange">("listen");
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -106,11 +106,16 @@ export default function App() {
 
   const backdrop = isHost ? env?.backdrop || "acrylic" : "preview";
 
+  // the open widget's size, for the glass of the bar and of the window while it folds up or opens (see .shell-chip)
+  const glass = full
+    ? ({ "--full-w": `${full.width / window.devicePixelRatio}px`, "--full-h": `${full.height / window.devicePixelRatio}px` } as React.CSSProperties)
+    : undefined;
+
   if (view === "chip") {
     const tone = state ? statusOf(state, displays).tone : "listen";
     return (
-      <div className="shell shell-chip" data-backdrop={backdrop}>
-        <Chip tone={tone} off={off} />
+      <div className="shell shell-chip" data-backdrop={backdrop} data-off={off || undefined} style={glass}>
+        <Chip tone={tone} />
         {warming && <Warmup env={env} menu={menu} onDone={warmed} />}
       </div>
     );
@@ -124,6 +129,7 @@ export default function App() {
       data-off={off || undefined}
       data-sheet={sheetOpen || fadesOpen ? "" : undefined}
       data-warming={warming || undefined}
+      style={glass}
       onPointerDownCapture={() => send({ type: "touch" })}
     >
       {warming && <Warmup env={env} menu={menu} onDone={warmed} />}
@@ -134,7 +140,7 @@ export default function App() {
       <TitleBar
         pinned={pinned}
         onPin={() => send({ type: "pin", value: !pinned })}
-        onHide={() => send({ type: "hide" })}
+        onMinimize={() => send({ type: "minimize" })}
         menu={menu}
         note={env ? `Sound Board ${env.version}` : undefined}
       />

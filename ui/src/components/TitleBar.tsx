@@ -1,5 +1,6 @@
-import { EllipsisVertical, Pin, X, type LucideIcon } from "lucide-react";
+import { EllipsisVertical, Minus, Pin, type LucideIcon } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
+import { useBarSize } from "@/lib/barSize";
 import { bridge, isHost } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { Logo } from "./Logo";
@@ -15,14 +16,16 @@ export interface MenuItem {
 interface Props {
   pinned: boolean;
   onPin: () => void;
-  onHide: () => void;
+  onMinimize: () => void;
   menu: MenuItem[];
   note?: string; // a quiet line at the foot of the menu, such as the version
 }
 
-export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
+export function TitleBar({ pinned, onPin, onMinimize, menu, note }: Props) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLSpanElement>(null);
+  useBarSize(title); // the window folds up around this title, so it knows the bar's size before it ever folds
 
   useEffect(() => {
     if (!open) return;
@@ -53,10 +56,13 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
 
   return (
     <header onMouseDown={startDrag} className="relative z-30 flex h-10 flex-none items-center gap-1 pl-4 pr-2.5">
-      <Logo className="dim-off size-4 flex-none" />
-      <span className="dim-off truncate font-display text-md font-semibold tracking-[-0.005em] text-ink/90">Sound Board</span>
+      {/* the bar the widget folds up into is this title: the same mark and name, in the same place (see Chip) */}
+      <span ref={title} className="bar-title">
+        <Logo className="dim-off size-4 flex-none" />
+        <span className="bar-name dim-off">Sound Board</span>
+      </span>
 
-      <div className="ml-auto flex items-center gap-0.5">
+      <div className="title-tools ml-auto flex flex-none items-center gap-0.5">
         <button
           className="icon-btn"
           data-on={pinned}
@@ -64,8 +70,8 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
           aria-label="Keep open"
           title={
             pinned
-              ? "Kept open: it stays full size when you click another app. Click to let it shrink to its chip again."
-              : "Keep open: stay full size when you click another app"
+              ? "Kept open: it stays open when you click another app. Click to let it fold into its bar again."
+              : "Keep open: stay open when you click another app"
           }
           onClick={onPin}
         >
@@ -88,8 +94,8 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
           )}
         </div>
 
-        <button className="icon-btn" aria-label="Hide to tray" title="Hide to tray (it keeps working)" onClick={onHide}>
-          <X className="size-4" />
+        <button className="icon-btn" aria-label="Minimize" title="Minimize to its bar (it keeps working)" onClick={onMinimize}>
+          <Minus className="size-4" />
         </button>
       </div>
     </header>

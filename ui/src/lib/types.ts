@@ -104,6 +104,9 @@ export interface ViewChange {
   type: "view";
   collapsed: boolean;
   settled: boolean;
+  /** The open widget's size in the screen's own pixels. */
+  fullWidth?: number;
+  fullHeight?: number;
 }
 
 export type HostMessage = EngineState | HostEnv | ViewChange;
@@ -112,7 +115,10 @@ export type UiMessage =
   | { type: "ready" }
   | { type: "drag" }
   | { type: "resize"; edge: string }
-  | { type: "hide" }
+  /** The title's minimize button: fold up into the bar now, even when kept open. */
+  | { type: "minimize" }
+  /** The bar's size in the screen's own pixels: the title, measured as the page draws it (see useBarSize). */
+  | { type: "chipSize"; width: number; height: number }
   | { type: "quit" }
   | { type: "pin"; value: boolean }
   | { type: "openExtensions"; browser: string }

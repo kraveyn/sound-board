@@ -1,25 +1,26 @@
-import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { useBarSize } from "@/lib/barSize";
 import { bridge, isHost } from "@/lib/bridge";
 import { Logo } from "./Logo";
 
-const HOVER_MS = 260; // how long the pointer rests on the chip before it opens
-const DRAG_PX = 4; // a press that moves this far drags the chip instead
+const HOVER_MS = 260; // how long the pointer rests on the bar before it opens
+const DRAG_PX = 4; // a press that moves this far drags the bar instead
 
 interface Props {
   tone: "live" | "hold" | "idle" | "off" | "listen";
-  off: boolean;
 }
 
 /**
- * What the widget shrinks to when another app is clicked: a small, faded "Sound Board" chip that stays on
- * screen. Resting the pointer on it opens the widget again; a click opens it and gives it focus; dragging
- * moves it; the ⓧ tucks it away into the tray (it keeps working there).
+ * What the widget folds up into when another app is clicked: its own title, "Sound Board", drawn exactly as the
+ * title bar draws it and left where it was, as a small bar in front of every app. Resting the pointer on it opens
+ * the widget from there; a click opens it and gives it the focus; dragging moves it, and where the widget opens.
  */
-export function Chip({ tone, off }: Props) {
+export function Chip({ tone }: Props) {
+  const title = useRef<HTMLSpanElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const press = useRef<{ x: number; y: number } | null>(null);
   const moved = useRef(false); // dragged since the pointer came in: no opening on hover until it leaves
+  useBarSize(title);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
@@ -37,7 +38,7 @@ export function Chip({ tone, off }: Props) {
   };
 
   return (
-    <div className="chip" data-off={off || undefined}>
+    <div className="chip">
       <div
         className="chip-body"
         onMouseEnter={arm}
@@ -71,7 +72,6 @@ export function Chip({ tone, off }: Props) {
         role="button"
         tabIndex={0}
         aria-label="Open Sound Board"
-        title="Sound Board: rest the pointer here to open it"
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -79,22 +79,15 @@ export function Chip({ tone, off }: Props) {
           }
         }}
       >
-        {/* the mark and its light overlap, so they fade as one when Sound Board is off */}
-        <span className="chip-mark relative flex-none">
-          <Logo className="size-[15px]" />
-          <span className="chip-dot" data-tone={tone} />
+        {/* the same title as the title bar's, to the pixel: when the widget opens, the title stays where it is */}
+        <span ref={title} className="bar-title">
+          <span className="chip-mark dim-off relative flex-none">
+            <Logo className="size-4" />
+            <span className="chip-dot" data-tone={tone} />
+          </span>
+          <span className="bar-name dim-off">Sound Board</span>
         </span>
-        <span className="chip-name">Sound Board</span>
       </div>
-      <button
-        className="chip-close"
-        aria-label="Hide Sound Board (it keeps working in the tray)"
-        title="Hide (it keeps working in the tray)"
-        onMouseEnter={cancel}
-        onClick={() => bridge.send({ type: "hide" })}
-      >
-        <X className="size-2.5" strokeWidth={3} />
-      </button>
     </div>
   );
 }

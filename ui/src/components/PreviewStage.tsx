@@ -1,7 +1,9 @@
 import { Bell, Clapperboard, Music2, Play, type LucideIcon } from "lucide-react";
 import { useEffect, useReducer, useState } from "react";
 import { Switch } from "@/components/ui/switch";
+import { BAR_HEIGHT } from "@/lib/barSize";
 import { bridge } from "@/lib/bridge";
+import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from "@/lib/previewSize";
 import { blendStops, fadeStops } from "@/lib/gradient";
 import { cn } from "@/lib/utils";
 import { Logo } from "./Logo";
@@ -23,17 +25,13 @@ const WALLPAPER = [
 ].join(",");
 const REEL = `linear-gradient(170deg, ${blendStops("255 122 69", "224 69 123", 0, 45)}, ${blendStops("224 69 123", "91 60 196", 45, 100)})`;
 
-// Windows' Text size setting (Settings > Accessibility > Text size) zooms the real window's page as a whole: at 120%
-// the 352 px window holds a 293 px page. ?textscale=120 shows the preview the same way.
-const TEXT_SCALE = (() => {
-  const v = Number(new URLSearchParams(window.location.search).get("textscale"));
-  return v >= 100 && v <= 225 ? v / 100 : 1;
-})();
-const WIDTH = 352 / TEXT_SCALE, HEIGHT = 560 / TEXT_SCALE, CHIP_WIDTH = 164 / TEXT_SCALE, CHIP_HEIGHT = 40 / TEXT_SCALE;
+const WIDTH = PREVIEW_WIDTH, HEIGHT = PREVIEW_HEIGHT;
+const BAR_WIDTH = 160; // until the page has measured its title
 
 const CONTROLS: Control[] = [
-  { key: "site:instagram.com", label: "Instagram reel", icon: Clapperboard },
-  { key: "site:youtube.com", label: "YouTube video", icon: Play },
+  { key: "tab:Opera GX#204", label: "Instagram reel", icon: Clapperboard },
+  { key: "tab:Opera GX#311", label: "YouTube video", icon: Play },
+  { key: "tab:Opera GX#318", label: "YouTube tab 2", icon: Play },
   { key: "app:spotify.exe", label: "Spotify", icon: Music2 },
   { key: "app:discord.exe", label: "Discord ping", icon: Bell, momentary: true },
 ];
@@ -92,14 +90,15 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
           </div>
           <p className="mt-2 text-md leading-[1.5] text-ink/65">
             The sounds here are pretend. On Windows the widget listens to your real apps and browser tabs, pauses what's below
-            the one playing, and plays it again after. Click anywhere outside the widget to see it shrink to its chip.
+            the one playing, and plays it again after. Click anywhere outside the widget to see it fold into its bar.
           </p>
           <div className="mt-3 grid grid-cols-2 gap-1.5">
-            {CONTROLS.map((c) => {
+            {CONTROLS.map((c, i) => {
               const on = !c.momentary && !!mock?.isOn(c.key);
               return (
                 <button
                   key={c.key}
+                  style={i === CONTROLS.length - 1 && CONTROLS.length % 2 === 1 ? { gridColumn: "span 2" } : undefined}
                   onClick={() => {
                     mock?.toggle(c.key);
                     refresh();
@@ -155,12 +154,13 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="relative" style={{ width: WIDTH, height: HEIGHT }}>
+            {/* like the window: it folds up into its title, top left, and opens from there */}
             <div
               data-widget
-              className="absolute bottom-0 right-0 overflow-hidden rounded-[8px] bg-[hsl(var(--hue)_8%_15%/0.42)] shadow-[0_30px_70px_-12px_hsl(var(--shade)/0.65),0_0_0_1px_hsl(var(--ink)/0.1)]"
+              className="absolute left-0 top-0 overflow-hidden rounded-[8px] bg-[hsl(var(--hue)_8%_15%/0.42)] shadow-[0_30px_70px_-12px_hsl(var(--shade)/0.65),0_0_0_1px_hsl(var(--ink)/0.1)]"
               style={{
-                width: collapsed ? CHIP_WIDTH : WIDTH,
-                height: collapsed ? CHIP_HEIGHT : HEIGHT,
+                width: collapsed ? (mock?.barSize?.width ?? BAR_WIDTH) : WIDTH,
+                height: collapsed ? (mock?.barSize?.height ?? BAR_HEIGHT) : HEIGHT,
                 // like the window: the content fades first, then it shrinks; growing back starts at once
                 transition: `width 190ms cubic-bezier(.33,1,.68,1) ${collapsed ? 140 : 0}ms, height 190ms cubic-bezier(.33,1,.68,1) ${collapsed ? 140 : 0}ms`,
                 backdropFilter: "blur(38px) saturate(1.7)",

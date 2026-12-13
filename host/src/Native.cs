@@ -55,6 +55,9 @@ namespace SoundBoard
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(int processId);
+
+        [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int cmd);
 
         [DllImport("user32.dll")]
@@ -109,29 +112,132 @@ namespace SoundBoard
         public static extern short GetAsyncKeyState(int key);
 
         /// <summary>
-        /// True while something is running full screen (a game, a video, a presentation), when a window that
-        /// stays on top would sit over it.
+        /// True while a game, a video or a slide show fills the screen in front: a window without a title bar, as big as
+        /// its screen, that is not just maximized (with a taskbar that hides itself, a maximized window covers the whole
+        /// screen too, and that is not full screen), or a game that took the screen for itself (Direct3D exclusive).
         /// </summary>
         public static bool FullScreenAppRunning(IntPtr self)
         {
             try
             {
                 int state;
-                // 2 busy (full screen), 3 Direct3D full screen, 4 presentation mode
-                if (SHQueryUserNotificationState(out state) == 0 && state >= 2 && state <= 4) return true;
+                if (SHQueryUserNotificationState(out state) == 0 && state == 3) return true;   // Direct3D, exclusive full screen
                 IntPtr fg = GetForegroundWindow();
-                if (fg == IntPtr.Zero || fg == self) return false;
-                var cls = new StringBuilder(64);
-                GetClassName(fg, cls, cls.Capacity);
-                string c = cls.ToString();
-                if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return false;   // the desktop and taskbar
+                if (fg == IntPtr.Zero || fg == self || IsZoomed(fg) || IsIconic(fg)) return false;
+                if ((GetWindowLong(fg, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;     // has a title bar: an ordinary window
+                if (ShellClasses.Contains(ClassOf(fg))) return false;
                 RECT r;
                 if (!GetWindowRect(fg, out r)) return false;
                 var screen = System.Windows.Forms.Screen.FromHandle(fg).Bounds;
-                return r.Left <= screen.Left && r.Top <= screen.Top && r.Right >= screen.Right && r.Bottom >= screen.Bottom;
+                if (r.Left > screen.Left || r.Top > screen.Top || r.Right < screen.Right || r.Bottom < screen.Bottom) return false;
+                return !IsShellProcess(fg);                                                  // not the desktop, Alt+Tab or a screenshot tool
             }
             catch { return false; }
         }
+
+        /// <summary>
+        /// True when a window of another app that stays on top (Task Manager set to stay on top, a picture-in-picture
+        /// video) is over part of ours. Menus, tooltips, a window's own pop-ups, the taskbar, the Start menu, Alt+Tab,
+        /// screenshot tools and screen-wide overlays don't count: ours shouldn't cover them.
+        /// </summary>
+        public static bool CoveredByTopmost(IntPtr self, System.Drawing.Rectangle bounds)
+        {
+            try
+            {
+                int guard = 0;
+                for (IntPtr h = GetWindow(self, GW_HWNDPREV); h != IntPtr.Zero && guard < 400; h = GetWindow(h, GW_HWNDPREV), guard++)
+                {
+                    if (!IsWindowVisible(h) || IsIconic(h)) continue;
+                    int ex = GetWindowLong(h, GWL_EXSTYLE);
+                    if ((ex & WS_EX_TOPMOST) == 0 || (ex & WS_EX_TRANSPARENT) != 0) continue;
+                    if (GetWindow(h, GW_OWNER) != IntPtr.Zero) continue;
+                    RECT r;
+                    if (!GetWindowRect(h, out r)) continue;
+                    var rect = System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                    if (rect.Width <= 0 || rect.Height <= 0 || !rect.IntersectsWith(bounds)) continue;
+                    if (rect.Contains(System.Windows.Forms.Screen.FromHandle(h).Bounds)) continue;
+                    if (Cloaked(h) || ShellClasses.Contains(ClassOf(h))) continue;
+                    uint pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (pid == OwnPid || IsShellProcess(h)) continue;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        // the desktop, the taskbar, Alt+Tab and Task View, menus, tooltips, the Start menu and its relatives
+        private static readonly HashSet<string> ShellClasses = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+            "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging", "Windows.UI.Core.CoreWindow",
+            "#32768", "tooltips_class32", "SysShadow", "Xaml_WindowedPopupClass", "IME", "MSCTFIME UI",
+        };
+
+        // Windows' own shell, and screenshot tools: never full screen apps to give way to, nor windows to cover
+        private static readonly HashSet<string> ShellProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "explorer", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost", "SearchApp", "TextInputHost", "LockApp",
+            "ShellHost", "ScreenClippingHost", "SnippingTool", "ScreenSketch", "dwm", "csrss",
+            "Widgets", "WidgetBoard", "GameBar", "XboxGameBarWidgets", "GameBarFTServer",
+        };
+
+        private static readonly uint OwnPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        private static readonly Dictionary<uint, string> PidNames = new Dictionary<uint, string>();
+        private static DateTime _pidNamesAt = DateTime.UtcNow;
+
+        private static bool IsShellProcess(IntPtr window)
+        {
+            uint pid;
+            GetWindowThreadProcessId(window, out pid);
+            if (pid == 0) return true;
+            if ((DateTime.UtcNow - _pidNamesAt).TotalMinutes > 5) { PidNames.Clear(); _pidNamesAt = DateTime.UtcNow; }   // ids get reused
+            string name;
+            if (!PidNames.TryGetValue(pid, out name))
+            {
+                try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) name = p.ProcessName; }
+                catch { name = ""; }
+                PidNames[pid] = name;
+            }
+            return ShellProcesses.Contains(name);
+        }
+
+        private static string ClassOf(IntPtr window)
+        {
+            var cls = new StringBuilder(64);
+            GetClassName(window, cls, cls.Capacity);
+            return cls.ToString();
+        }
+
+        private static bool Cloaked(IntPtr window)
+        {
+            int cloaked;
+            return DwmGetWindowAttribute(window, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0;   // on another virtual desktop, or a suspended app
+        }
+
+        public const uint SWP_NOOWNERZORDER = 0x0200;
+        private const int GWL_STYLE = -16, GWL_EXSTYLE = -20, DWMWA_CLOAKED = 14;
+        private const uint GW_OWNER = 4, GW_HWNDPREV = 3;
+        private const int WS_CAPTION = 0x00C00000, WS_EX_TOPMOST = 0x00000008, WS_EX_TRANSPARENT = 0x00000020;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        private static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
 
         // Dark context menus for the tray icon (uxtheme ordinals 135/136, used by Explorer itself).
         [DllImport("uxtheme.dll", EntryPoint = "#135")]

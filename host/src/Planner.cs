@@ -260,7 +260,79 @@ namespace SoundBoard
     internal static class Keys
     {
         public static string ForApp(string exe) { return "app:" + (exe ?? "").ToLowerInvariant(); }
+
+        /// <summary>A site's place in the rack ("site:youtube.com"). Never a row of its own: each of its tabs is one,
+        /// and this marks where the site's next new tab goes (see <see cref="PlaceTab"/>).</summary>
         public static string ForSite(string host) { return "site:" + host; }
+
+        /// <summary>One browser tab's row: "tab:Opera GX#123". A tab keeps its id for as long as the browser runs.</summary>
+        public static string ForTab(string browser, int tabId)
+        {
+            return "tab:" + (string.IsNullOrEmpty(browser) ? "Browser" : browser) + "#" + tabId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        public static bool IsTab(string key) { return key != null && key.StartsWith("tab:", StringComparison.Ordinal); }
+
+        /// <summary>The browser a tab's key names ("Opera GX" for "tab:Opera GX#123"), or null.</summary>
+        public static string TabBrowser(string key)
+        {
+            if (!IsTab(key)) return null;
+            int hash = key.LastIndexOf('#');
+            return hash > 4 ? key.Substring(4, hash - 4) : null;
+        }
+
+        /// <summary>
+        /// Where a tab seen for the first time lands: right below its site's marker, which sits just above the site's
+        /// other tabs, so the newest tab of a site goes on top of them and pauses them while it plays. A site never seen
+        /// before gets its marker where any new source goes (<see cref="InsertIndex"/>). True when the site was new.
+        /// </summary>
+        public static bool PlaceTab(List<string> order, string siteKey, string tabKey, bool music)
+        {
+            if (order.Contains(tabKey)) return false;
+            bool newSite = !order.Contains(siteKey);
+            if (newSite) order.Insert(InsertIndex(order, music), siteKey);
+            order.Insert(order.IndexOf(siteKey) + 1, tabKey);
+            return newSite;
+        }
+
+        /// <summary>
+        /// Moves a site's marker to just above the highest of its tabs, so the site's next tab goes where its tabs were
+        /// last put. Only for the sites whose highest tab is in moved (the rows the person just moved), or every site when
+        /// moved is null: a marker left behind by a tab that closed stays where the person had put that site.
+        /// siteOf gives an open tab's site key (null for anything else). True when a marker moved.
+        /// </summary>
+        public static bool SettleAnchors(List<string> order, Func<string, string> siteOf, ICollection<string> moved = null)
+        {
+            var highest = new Dictionary<string, string>();          // site -> its highest tab
+            foreach (var k in order)
+            {
+                if (!IsTab(k)) continue;
+                string site = siteOf(k);
+                if (site != null && !highest.ContainsKey(site)) highest[site] = k;
+            }
+            bool changed = false;
+            foreach (var kv in highest)
+            {
+                if (moved != null && !moved.Contains(kv.Value)) continue;
+                int anchor = order.IndexOf(kv.Key);
+                int tab = order.IndexOf(kv.Value);
+                if (anchor >= 0 && anchor == tab - 1) continue;
+                if (anchor >= 0)
+                {
+                    order.RemoveAt(anchor);
+                    if (anchor < tab) tab--;
+                }
+                order.Insert(tab, kv.Key);
+                changed = true;
+            }
+            return changed;
+        }
+
+        /// <summary>Drops the tabs of one browser that it doesn't list any more (closed, or quiet for a long time).</summary>
+        public static int DropGoneTabs(List<string> keys, string browser, ICollection<string> open)
+        {
+            return keys.RemoveAll(k => IsTab(k) && TabBrowser(k) == browser && !open.Contains(k));
+        }
 
         /// <summary>Host used to group tabs: lower-case, without www./m./mobile. so www.instagram.com and instagram.com are one source.</summary>
         public static string HostOf(string url)
