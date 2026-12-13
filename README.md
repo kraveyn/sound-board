@@ -2,22 +2,14 @@
 
 One sound at a time, on Windows.
 
-Everything that makes sound lines up in a rack. When something starts playing, whatever is below it
-fades out and pauses, then picks up where it left off once the sound above it stops.
+Everything that makes sound lines up in a rack. When something starts playing, whatever is below it fades out and
+pauses, then picks up where it left off once the sound above it stops.
 
-## Install
+<a href="https://github.com/kraveyn/sound-board/releases/latest/download/SoundBoard.exe"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/download-dark.svg"><img alt="Download for Windows" src=".github/download-light.svg" width="244" height="48"></picture></a>
 
-1. Download the latest zip from [Releases](https://github.com/kraveyn/sound-board/releases/latest) and unzip it.
-2. Run `SoundBoard.exe`.
+Run it once and it installs itself. If Windows warns you first, choose **More info**, then **Run anyway**.
 
-## Browser tabs
-
-To give each tab its own deck, load the connector once:
-
-- **Chrome, Edge, Opera, Brave, Vivaldi:** open the extensions page, turn on Developer mode, choose
-  **Load unpacked** and pick the `browser-extension` folder.
-- **Firefox:** open `about:debugging`, choose **Load Temporary Add-on** and pick
-  `browser-extension-firefox/manifest.json`.
+To give each browser tab its own deck, click **Split browser tabs** in Sound Board.
 
 ## Build
 

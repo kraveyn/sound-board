@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Sound Board")]
 [assembly: AssemblyProduct("Sound Board")]
 [assembly: AssemblyDescription("Pauses what is playing underneath when something higher in your list starts, and plays it again after.")]
-[assembly: AssemblyVersion("0.6.0.0")]
-[assembly: AssemblyFileVersion("0.6.0.0")]
+[assembly: AssemblyVersion("0.6.1.0")]
+[assembly: AssemblyFileVersion("0.6.1.0")]
 
 namespace SoundBoard
 {
@@ -39,6 +39,11 @@ namespace SoundBoard
         private static int Main(string[] args)
         {
             string suffix = Sandbox ? ".Sandbox" : "";
+            // Apps & features runs this to remove the installed copy
+            if (Array.IndexOf(args, "--uninstall") >= 0) return Setup.Uninstall(suffix);
+            // Downloaded on its own: install, then start the installed copy
+            if (Setup.ShouldInstall()) return Setup.Install(args, suffix);
+
             bool created;
             using (var mutex = new Mutex(true, @"Local\SoundBoard.Instance" + suffix, out created))
             {
@@ -51,11 +56,12 @@ namespace SoundBoard
                     return 0;
                 }
                 using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SoundBoard.Show" + suffix))
-                    return Run(args, showEvent);
+                using (var quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SoundBoard.Quit" + suffix))
+                    return Run(args, showEvent, quitEvent);
             }
         }
 
-        private static int Run(string[] args, EventWaitHandle showEvent)
+        private static int Run(string[] args, EventWaitHandle showEvent, EventWaitHandle quitEvent)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -90,6 +96,14 @@ namespace SoundBoard
                     }
                 }) { IsBackground = true, Name = "show-signal" };
                 waiter.Start();
+                // A newer SoundBoard.exe that is installing itself asks this copy to quit, as its tray menu would
+                var quitter = new Thread(() =>
+                {
+                    quitEvent.WaitOne();
+                    try { if (!form.IsDisposed) form.BeginInvoke(new Action(form.Quit)); }
+                    catch { }
+                }) { IsBackground = true, Name = "quit-signal" };
+                quitter.Start();
                 Application.Run(form);
             }
 

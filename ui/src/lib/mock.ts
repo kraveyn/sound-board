@@ -130,7 +130,7 @@ export class MockHost {
   barSize: { width: number; height: number } | null = null;
   private env: HostEnv = {
     type: "env",
-    version: "0.6.0",
+    version: "0.6.1",
     extensionPath: "C:\\Sound Board\\browser-extension",
     firefoxExtensionPath: "C:\\Sound Board\\browser-extension-firefox",
     defaultBrowser: "Opera GX",
