@@ -35,7 +35,7 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
     return { tone: "off", title: "Sound Board is off", detail: "Nothing gets paused. Everything plays as it likes.", shorter: ["Nothing gets paused."] };
   }
   if (sources.length === 0) {
-    return { tone: "listen", title: "Listening for sound", detail: "Anything that plays shows up below.", shorter: ["Sounds show up below."] };
+    return { tone: "listen", title: "Listening for sound", detail: "Anything that plays gets a deck below.", shorter: ["Sounds get a deck below."] };
   }
 
   if (state.leader) {
@@ -79,11 +79,11 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
     return { tone: "live", title: `${label(playing[0].key)} playing`, detail: "Nothing below it to pause.", shorter: ["Nothing below it."] };
   }
   if (playing.length > 1) {
-    return { tone: "live", title: `${listNames(playing.map((s) => name(s.key)))} playing`, detail: "Bypassed sources play alongside.", shorter: ["Bypassed, so they play along."] };
+    return { tone: "live", title: `${listNames(playing.map((s) => name(s.key)))} playing`, detail: "Bypassed decks play alongside.", shorter: ["Bypassed, so they play along."] };
   }
 
   const n = sources.length;
-  return { tone: "idle", title: "All quiet", detail: `${n} ${n === 1 ? "source" : "sources"} in the rack, waiting.`, shorter: [`${n} in the rack, waiting.`] };
+  return { tone: "idle", title: "All quiet", detail: `${n} ${n === 1 ? "deck" : "decks"} in the rack, waiting.`, shorter: [`${n} in the rack, waiting.`] };
 }
 
 interface Props {

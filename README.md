@@ -16,9 +16,9 @@ Double-click `dist\SoundBoard.exe`. Nothing to install: it uses .NET Framework 4
 WebView2 Runtime, which Windows 11 already has.
 
 1. **Welcome**: press *Start listening*.
-2. **Listen**: play the things you use together. Each one drops into the rack by itself.
+2. **Listen**: play the things you use together. Each one lands in the rack as a deck of its own.
 3. **Rack**: it arranges itself. Music goes to the bottom, everything else lands on top.
-4. **Arrange**: drag the units into the order you want, then press *Looks good*.
+4. **Arrange**: drag the decks into the order you want, then press *Looks good*.
 
 ## The widget
 
@@ -41,7 +41,7 @@ WebView2 Runtime, which Windows 11 already has.
 - **Power** (the round button next to the status): turns Sound Board off without quitting. Anything it
   paused plays again, and the widget looks faded until you turn it back on.
 - **All sound** (the bar at the top of the rack): Windows' own master volume. The speaker button mutes.
-- **Each source's bar**: that app's own volume in Windows, or that tab's volume in your browser. A tab
+- **Each deck's bar**: that app's own volume in Windows, or that tab's volume in your browser. A tab
   keeps its volume when its page reloads, and new tabs of the site start at the last one you set.
 - **⋮** (top right): *Fade timing…*, *Split browser tabs…*, *Replay the intro*, *Quit Sound Board*.
 
@@ -51,8 +51,8 @@ Quitting plays everything it paused again and puts every volume back.
 
 ## How the rack decides
 
-- **The rack is the order.** Going down from the top, the first source that is playing keeps playing,
-  and every source under it fades out (0.3 s unless you change it, see *Fade timing*) and pauses.
+- **The rack is the order.** Each app or tab that makes sound gets a deck in it. Going down from the
+  top, the first deck that is playing keeps playing, and every deck under it fades out (0.3 s unless you change it, see *Fade timing*) and pauses.
 - **Coming back.** When it goes quiet (after a short hold: 1.5 s for apps, 0.5 s for tabs), what was
   paused plays again and fades back in (1 s unless you change it) to the volume it had.
 - **Pause when possible, mute when not.** Apps are paused through Windows' media controls, the same
@@ -61,12 +61,12 @@ Quitting plays everything it paused again and puts every volume back.
   ignores the pause, it is turned down too. Browser tabs are paused by the connector below; sound a page
   makes some other way (some games) is muted.
 - **You stay in charge.** Something that was already paused when the sound above started is left alone,
-  and if you press play on a paused source yourself, Sound Board lets it play.
-- **New sources** are marked *New*: music apps and music sites go to the bottom, anything else to the top.
-- **Two tabs of one site** (two YouTube videos, say) get a row each. A new tab goes right above its
+  and if you press play on a paused deck yourself, Sound Board lets it play.
+- **New decks** are marked *New*: music apps and music sites go to the bottom, anything else to the top.
+- **Two tabs of one site** (two YouTube videos, say) get a deck each. A new tab goes right above its
   site's other tabs, wherever you put that site, so while it plays they pause, and they play again
-  after. Drag a tab's row and the site's next tabs go there too.
-- **Bypass** (the shield on a unit, on hover): that source is never paused and never pauses anything else.
+  after. Drag a tab's deck and the site's next tabs go there too.
+- **Bypass** (the shield on a deck, on hover): that deck is never paused and never pauses anything else.
 
 ## Fade timing
 
@@ -83,10 +83,10 @@ milliseconds). Both fades follow a curve that sounds even to the ear rather than
 
 ## Split browser tabs (recommended)
 
-Without the connector, a browser is one source, paused through Windows' media controls like an app.
-With it, each tab that plays sound becomes its own source, named after the site and what is playing
+Without the connector, a browser is one deck, paused through Windows' media controls like an app.
+With it, each tab that plays sound gets a deck of its own, named after the site and what is playing
 (Instagram · Reel, YouTube · Short, and so on), and only that tab is paused. Two tabs of the same site
-are two sources, each with its own volume.
+are two decks, each with its own volume.
 
 **Set it up once per browser.** The widget's *Split tabs* sheet has buttons for each step.
 
@@ -113,14 +113,13 @@ Board's own folder, so leave Developer mode on and don't move the folder.
 arrow on its card on the extensions page, or restart the browser. The widget says *Action needed:
 reload …'s connector* until then.
 
-**If you press Deny,** tabs still get their own slots, but they are muted instead of paused and a
-site's volume bar does nothing. The widget shows *Needed once: allow tabs in …*: press it to be asked
+**If you press Deny,** tabs still get their own decks, but they are muted instead of paused and a
+tab's volume bar does nothing. The widget shows *Needed once: allow tabs in …*: press it to be asked
 again.
 
 The connector only talks to the widget on this PC (127.0.0.1, ports 47731 to 47734). It uses its
-access only to fade, pause and play a page's own video and audio, and to set a site's volume. Tabs of
-the same site share one slot. A site's volume bar works on its video and audio; sound a page makes
-another way isn't covered.
+access only to fade, pause and play a page's own video and audio, and to set a tab's volume. A tab's
+volume bar works on its video and audio; sound a page makes another way isn't covered.
 
 **How it's split.** The connector is a thin remote control: it reports tabs and carries out single
 steps (fade, pause, play, mute, set a volume). Every decision is made by the app, so most app updates
@@ -203,7 +202,7 @@ again to use the new build; the next build deletes the old copy.
 
 ## Checked on this laptop (Windows 11, build 26300)
 
-- 125 automated checks of the ranking, pause, fade and tab rules, of where a new tab's row goes, and of
+- 125 automated checks of the ranking, pause, fade and tab rules, of where a new tab's deck goes, and of
   where the widget opens from its bar, pass (`build.ps1` runs them).
 - 0.5 in the real window (a watch-only copy, text size 120%), in front of test windows of its own: the
   title stayed on the same pixel while the widget folded up into its bar and opened again (12 steps in
@@ -215,10 +214,10 @@ again to use the new build; the next build deletes the old copy.
   came back over another always-on-top window within a second; Alt+F4 and *Minimize* folded it up and
   nothing quit; pulling the bottom edge stopped at its least height (420).
 - The 0.5 connector in a throwaway Firefox 162 against a sandbox copy on a test port, with two and then
-  three tabs of one site playing the 20 Hz hum (23 checks, all passed): each tab got a row of its own;
+  three tabs of one site playing the 20 Hz hum (23 checks, all passed): each tab got a deck of its own;
   the newer tab went above the older one, which faded out and paused in 7 ms and played again when the
   newer one stopped; a tab set to 40 went to 0.4 while the site's other tab stayed at 1, kept 0.4
-  through a reload, and a new tab of the site started at 0.4; a closed tab's row went away; and when
+  through a reload, and a new tab of the site started at 0.4; a closed tab's deck went away; and when
   the app quit, nothing was left paused.
 - The 0.4 connector in a throwaway Brave against a sandbox copy of the app on a test port, with pages
   playing a 20 Hz hum far below hearing (28 checks, all passed): on first install it opened its page,

@@ -49,7 +49,7 @@ export function Guide({ step, count, connected, onNext, onBack, onDone, onConnec
         {step === "listen" ? (
           <>
             <p className="mt-2.5 text-md leading-[1.45] text-ink/75">
-              Play the things you use together, like a song, a reel or a call. Each one drops into the rack by itself.
+              Play the things you use together, like a song, a reel or a call. Each one lands in the rack as a deck of its own.
             </p>
             <div className="mt-3 flex items-center gap-1.5">
               <Button size="sm" disabled={count === 0} onClick={onNext}>
@@ -84,7 +84,7 @@ export function Guide({ step, count, connected, onNext, onBack, onDone, onConnec
   );
 }
 
-/** After setup: a new source landed in the rack; say where, and let the user move it. */
+/** After setup: a new deck landed in the rack; say where, and let the user move it. */
 export function NewNote({ sources, displays, onAck }: { sources: Source[]; displays: Map<string, Display>; onAck: () => void }) {
   const fresh = sources.filter((s) => s.isNew);
   if (fresh.length === 0) return null;
@@ -101,7 +101,7 @@ export function NewNote({ sources, displays, onAck }: { sources: Source[]; displ
                 <Hang text={name} /> joined {where}.
               </>
             ) : (
-              `${fresh.length} new sources joined.`
+              `${fresh.length} new decks joined.`
             )}
           </span>{" "}
           Drag {fresh.length === 1 ? "it" : "them"} where {fresh.length === 1 ? "it belongs" : "they belong"}.

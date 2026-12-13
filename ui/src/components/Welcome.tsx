@@ -61,8 +61,8 @@ export function Welcome({ onStart }: { onStart: () => void }) {
         at a time.
       </h1>
       <p className="mt-3 text-base leading-[1.5] text-ink/65 animate-in fade-in duration-700">
-        Everything that makes sound lines up in a rack. When something starts playing, what's below it pauses, then picks up
-        where it left off once it stops.
+        Everything that makes sound gets a deck in your rack. When something starts playing, the decks below it pause, then
+        pick up where they left off once it stops.
       </p>
 
       <div className="mt-auto flex items-center gap-3 pt-6">

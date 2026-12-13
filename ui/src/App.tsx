@@ -27,7 +27,7 @@ function EmptyRack({ guiding }: { guiding: boolean }) {
       <div>
         <div className="font-display text-lg font-semibold text-ink/85">{guiding ? "Waiting for the first sound" : "Nothing is playing"}</div>
         <p className="mt-1 max-w-[240px] text-sm leading-[1.45] text-ink/55">
-          Start a song, a video or a call. It shows up here the moment it makes a sound.
+          Start a song, a video or a call. It gets a deck here the moment it makes a sound.
         </p>
       </div>
     </div>

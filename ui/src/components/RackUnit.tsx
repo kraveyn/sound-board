@@ -20,14 +20,14 @@ interface Props {
   duckedByLabel?: string;
   /** just the name of what it waits for ("Instagram"), when "Instagram reel" doesn't fit */
   duckedByName?: string;
-  /** the shortest way to name it, by its number in the rack ("tab 01"), for when nothing else fits */
+  /** the shortest way to name it, by its number in the rack ("deck 01"), for when nothing else fits */
   duckedByNumber?: string;
   onBypass: (value: boolean) => void;
   onFocus: () => void;
   onVolume: (value: number) => void;
 }
 
-// keep clicks on the small buttons from picking the unit up
+// keep clicks on the small buttons from picking the deck up
 const keepOut = {
   onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
   onKeyDown: (e: React.KeyboardEvent) => e.stopPropagation(),
@@ -46,7 +46,7 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
     opacity: isDragging ? 1 : held ? 0.55 : fading ? 0.55 + 0.45 * source.gain : 1,
   };
 
-  const above = duckedByLabel ?? "the one above";
+  const above = duckedByLabel ?? "the deck above";
   const aboveShort = duckedByName ?? above;
   // each wording from the longest to the shortest; Fit shows the first that fits
   const say = (f: (who: string) => string) => [f(above), f(aboveShort), ...(duckedByNumber ? [f(duckedByNumber)] : [])];
@@ -67,7 +67,7 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
         <Fit options={say((w) => `Muted for ${w}`)} />
       </span>
     );
-    detailTitle = "This one can't be paused, so it is muted instead, and comes back when the one above stops.";
+    detailTitle = "This one can't be paused, so it is muted instead, and comes back when the deck above stops.";
   } else if (hold === "fading") {
     detail = <Fit className="text-duck" options={say((w) => `Pausing for ${w}…`)} />;
   } else if (source.ducked) {
@@ -75,7 +75,7 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
   } else if (display.detail) {
     detail = <Hang text={display.detail} />;
   } else if (source.type === "app" && source.browser) {
-    detail = "All its tabs count as one";
+    detail = "All its tabs share this deck";
   } else if (display.where) {
     detail = source.playing ? `Playing ${display.where}` : `Quiet ${display.where}`;
   } else {
@@ -83,7 +83,7 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
   }
 
   const status = hold === "paused" ? ", paused" : hold === "muted" ? ", muted" : source.playing ? ", playing" : "";
-  const label = `${index + 1}. ${display.name}${display.kind ? `, ${display.kind}` : ""}${status}`;
+  const label = `Deck ${index + 1}: ${display.name}${display.kind ? `, ${display.kind}` : ""}${status}`;
 
   const canLevel = source.type === "app" || source.levelSupported !== false;
   const volume = source.volume ?? 1;

@@ -111,7 +111,7 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
                       history={history.get(s.key) ?? FLAT}
                       duckedByLabel={by ? (sameSite ? `the ${by.name} tab above` : shortLabel(by)) : undefined}
                       duckedByName={by ? (sameSite ? "the tab above" : by.name) : undefined}
-                      duckedByNumber={sameSite ? `tab ${String(sources.findIndex((x) => x.key === s.duckedBy) + 1).padStart(2, "0")}` : undefined}
+                      duckedByNumber={sameSite ? `deck ${String(sources.findIndex((x) => x.key === s.duckedBy) + 1).padStart(2, "0")}` : undefined}
                       onBypass={(v) => onBypass(s.key, v)}
                       onFocus={() => onFocus(s.key, display.tab?.id)}
                       onVolume={(v) => onVolume(s.key, v)}

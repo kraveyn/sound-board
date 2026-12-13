@@ -90,10 +90,10 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
         <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-ink/20" />
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-semibold leading-tight tracking-[-0.015em]">Give every tab its own slot</h2>
+            <h2 className="font-display text-xl font-semibold leading-tight tracking-[-0.015em]">Give every tab its own deck</h2>
             <p className="mt-1.5 text-sm leading-[1.45] text-ink/65">
-              Right now your browser counts as one source. With the connector, each tab that plays sound gets its own place in the
-              rack, named after what's playing, and only that tab is paused.
+              Right now your browser counts as one deck. With the connector, each tab that plays sound gets a deck of its own in
+              the rack, named after what's playing, and only that tab is paused.
             </p>
           </div>
           <button className="icon-btn -mr-1.5 -mt-1 flex-none" aria-label="Close" onClick={onClose}>

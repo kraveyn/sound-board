@@ -90,7 +90,7 @@ export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Pr
         <Fit
           options={
             browsers.length === 1
-              ? [`Each ${browsers[0].name} tab gets its own slot`, `Tabs split in ${browsers[0].name}`]
+              ? [`Each ${browsers[0].name} tab gets its own deck`, `Tabs split in ${browsers[0].name}`]
               : [`Tabs split in ${names(browsers)}`, `Tabs split in ${browsers.length} browsers`]
           }
         />
@@ -102,7 +102,7 @@ export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Pr
         <Fit
           options={[
             <>
-              Browser is one source. <span className="font-semibold text-signal">Split tabs</span>
+              Browser is one deck. <span className="font-semibold text-signal">Split tabs</span>
             </>,
             <span className="font-semibold text-signal">Split browser tabs</span>,
           ]}
