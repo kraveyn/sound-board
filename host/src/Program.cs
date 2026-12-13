@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Sound Board")]
 [assembly: AssemblyProduct("Sound Board")]
 [assembly: AssemblyDescription("Pauses what is playing underneath when something higher in your list starts, and plays it again after.")]
-[assembly: AssemblyVersion("0.5.0.0")]
-[assembly: AssemblyFileVersion("0.5.0.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyFileVersion("0.6.0.0")]
 
 namespace SoundBoard
 {

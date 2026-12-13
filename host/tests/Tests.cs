@@ -187,6 +187,33 @@ internal static class Tests
         Check(r.Duck[a] && r.Duck["app:spotify.exe"] && !r.Duck[b] && r.DuckedBy[a] == b, "tab rows: the newer tab of a site pauses the older one");
     }
 
+    // ---- the spotlight, and play pressed in the widget ----
+    private static void SpotlightTests()
+    {
+        var lit = new HashSet<string> { "video" };
+        var r = DuckPlanner.Plan(new[] { Item("reel", true), Item("video", true), Item("spotify", true) }, true, lit);
+        Check(r.Spotlit && !r.Duck["video"] && r.Duck["reel"] && r.Duck["spotify"], "spotlight: only the spotlit deck is heard, above or below it");
+        Check(r.DuckedBy["reel"] == "video" && r.Leader == "video", "spotlight: the others wait for it");
+        r = DuckPlanner.Plan(new[] { Item("call", true, exempt: true), Item("video", false) }, true, lit);
+        Check(r.Duck["call"], "spotlight: it holds a Bypassed deck too");
+        Check(r.Duck.Count == 2 && r.Duck["call"], "spotlight: the others stay held while the spotlit deck is quiet");
+        r = DuckPlanner.Plan(new[] { Item("reel", true), Item("video", true), Item("spotify", true) }, true, new HashSet<string> { "video", "spotify" });
+        Check(!r.Duck["video"] && !r.Duck["spotify"] && r.Duck["reel"], "spotlight: two decks in it play together");
+        r = DuckPlanner.Plan(new[] { Item("reel", true), Item("spotify", true) }, true, new HashSet<string> { "gone" });
+        Check(!r.Spotlit && r.Duck["spotify"] && !r.Duck["reel"], "spotlight: one whose deck is gone changes nothing");
+        r = DuckPlanner.Plan(new[] { Item("reel", true), Item("spotify", true) }, false, lit);
+        Check(!r.Duck["reel"] && !r.Duck["spotify"], "spotlight: nothing is held while the power is off");
+
+        var items = new[] { Item("reel", true), Item("video", false), Item("spotify", false, ducked: true) };
+        Check(Keys.ShouldPromote(items, "spotify"), "play: a deck held under one that plays goes to the top");
+        Check(Keys.ShouldPromote(new[] { Item("reel", true), Item("spotify", false) }, "spotify"), "play: a deck paused by hand under one that plays goes to the top");
+        Check(!Keys.ShouldPromote(new[] { Item("reel", false), Item("spotify", false) }, "spotify"), "play: nothing plays above: it stays where it is");
+        Check(!Keys.ShouldPromote(new[] { Item("call", true, exempt: true), Item("spotify", false) }, "spotify"), "play: a Bypassed deck above doesn't count");
+        var order = new List<string> { "site:youtube.com", "tab:B#1", "reel", "spotify" };
+        Check(Keys.Promote(order, "spotify") && order[0] == "spotify" && order[1] == "site:youtube.com" && order.Count == 4, "play: the deck takes the top and the rest move down one");
+        Check(!Keys.Promote(order, "spotify"), "play: already on top");
+    }
+
     // ---- the widget opens from its bar, its title in place ----
     private static void PlacementTests()
     {
@@ -208,6 +235,7 @@ internal static class Tests
 
     private static int Main()
     {
+        SpotlightTests();
         // ---- planner ----
         var r = DuckPlanner.Plan(new[] { Item("reel", false), Item("spotify", true) }, true);
         Check(!r.Duck["spotify"] && !r.Duck["reel"], "music alone is never ducked");

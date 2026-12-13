@@ -19,9 +19,10 @@ interface Props {
   onMinimize: () => void;
   menu: MenuItem[];
   note?: string; // a quiet line at the foot of the menu, such as the version
+  spot?: React.ReactNode; // the logos of what is in the spotlight, after the name
 }
 
-export function TitleBar({ pinned, onPin, onMinimize, menu, note }: Props) {
+export function TitleBar({ pinned, onPin, onMinimize, menu, note, spot }: Props) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLSpanElement>(null);
@@ -60,6 +61,7 @@ export function TitleBar({ pinned, onPin, onMinimize, menu, note }: Props) {
       <span ref={title} className="bar-title">
         <Logo className="dim-off size-4 flex-none" />
         <span className="bar-name dim-off">Sound Board</span>
+        {spot}
       </span>
 
       <div className="title-tools ml-auto flex flex-none items-center gap-0.5">

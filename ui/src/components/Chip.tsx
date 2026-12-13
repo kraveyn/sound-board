@@ -7,7 +7,10 @@ const HOVER_MS = 260; // how long the pointer rests on the bar before it opens
 const DRAG_PX = 4; // a press that moves this far drags the bar instead
 
 interface Props {
-  tone: "live" | "hold" | "idle" | "off" | "listen";
+  tone: "live" | "hold" | "idle" | "off" | "listen" | "spot";
+  /** the logos of what is in the spotlight, after the name, in place of the light; and who they are, for the label */
+  spot?: React.ReactNode;
+  spotLabel?: string;
 }
 
 /**
@@ -15,7 +18,7 @@ interface Props {
  * title bar draws it and left where it was, as a small bar in front of every app. Resting the pointer on it opens
  * the widget from there; a click opens it and gives it the focus; dragging moves it, and where the widget opens.
  */
-export function Chip({ tone }: Props) {
+export function Chip({ tone, spot, spotLabel }: Props) {
   const title = useRef<HTMLSpanElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const press = useRef<{ x: number; y: number } | null>(null);
@@ -71,7 +74,7 @@ export function Chip({ tone }: Props) {
         }}
         role="button"
         tabIndex={0}
-        aria-label="Open Sound Board"
+        aria-label={spotLabel ? `Open Sound Board. ${spotLabel}` : "Open Sound Board"}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -83,9 +86,10 @@ export function Chip({ tone }: Props) {
         <span ref={title} className="bar-title">
           <span className="chip-mark dim-off relative flex-none">
             <Logo className="size-4" />
-            <span className="chip-dot" data-tone={tone} />
+            {!spot && <span className="chip-dot" data-tone={tone} />}
           </span>
           <span className="bar-name dim-off">Sound Board</span>
+          {spot}
         </span>
       </div>
     </div>

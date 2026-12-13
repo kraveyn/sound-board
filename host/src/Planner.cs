@@ -21,6 +21,8 @@ namespace SoundBoard
         public readonly HashSet<string> AssumedActive = new HashSet<string>();
         /// <summary>The source that is currently pushing others down, or null.</summary>
         public string Leader;
+        /// <summary>A spotlight is on: only its decks are heard.</summary>
+        public bool Spotlit;
     }
 
     /// <summary>
@@ -28,12 +30,30 @@ namespace SoundBoard
     /// source below it is ducked. A source that comes back from being ducked while its stream is still
     /// running is treated as playing until it can be measured again, so the ones below it do not pop up
     /// for a moment and then drop again.
+    /// A spotlight (decks the person tapped) overrides all of that: only the decks in it are heard, every other one is
+    /// held, Bypass or not, playing or not, until the spotlight is turned off.
     /// </summary>
     internal static class DuckPlanner
     {
-        public static PlanResult Plan(IList<PlanItem> ordered, bool enabled)
+        public static PlanResult Plan(IList<PlanItem> ordered, bool enabled, ICollection<string> spotlight = null)
         {
             var r = new PlanResult();
+            if (enabled && spotlight != null && spotlight.Count > 0)
+            {
+                string lit = ordered.Where(it => spotlight.Contains(it.Key)).Select(it => it.Key).FirstOrDefault();
+                if (lit != null)
+                {
+                    r.Spotlit = true;
+                    foreach (var it in ordered)
+                    {
+                        bool on = spotlight.Contains(it.Key);
+                        r.Duck[it.Key] = !on;
+                        if (!on) r.DuckedBy[it.Key] = lit;
+                    }
+                    if (r.DuckedBy.Count > 0) r.Leader = lit;
+                    return r;
+                }
+            }
             string winner = null;
             foreach (var it in ordered)
             {
@@ -326,6 +346,31 @@ namespace SoundBoard
                 changed = true;
             }
             return changed;
+        }
+
+        /// <summary>
+        /// Play was pressed on this deck in the widget. When a deck above it is playing (so the one pressed would only be
+        /// held again), or it is held right now, it takes the top of the rack: the person wants this one now. A deck with
+        /// nothing playing above it stays where it is, so playing music at the bottom never puts it above the reels.
+        /// </summary>
+        public static bool ShouldPromote(IList<PlanItem> ordered, string key)
+        {
+            foreach (var it in ordered)
+            {
+                if (it.Key == key) return it.CurrentlyDucked;
+                if (it.Active && !it.Exempt) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Moves a deck to the very top of the rack. True when it moved.</summary>
+        public static bool Promote(List<string> order, string key)
+        {
+            int at = order.IndexOf(key);
+            if (at == 0) return false;
+            if (at > 0) order.RemoveAt(at);
+            order.Insert(0, key);
+            return true;
         }
 
         /// <summary>Drops the tabs of one browser that it doesn't list any more (closed, or quiet for a long time).</summary>

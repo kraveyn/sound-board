@@ -1,9 +1,10 @@
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { shortLabel, type Display } from "@/lib/naming";
-import type { Source } from "@/lib/types";
+import type { Source, TransportAction } from "@/lib/types";
+import { DeckMenu } from "./DeckMenu";
 import { RackUnit } from "./RackUnit";
 import type { Tone } from "./SourceIcon";
 
@@ -12,11 +13,23 @@ interface Props {
   displays: Map<string, Display>;
   history: Map<string, number[]>;
   empty: React.ReactNode;
+  /** the decks in the spotlight (empty: none), and the spotlight's colour */
+  spotlight: Set<string>;
+  accent?: string;
   onReorder: (keys: string[]) => void;
+  onSpotlight: (key: string, value: boolean) => void;
   onBypass: (key: string, value: boolean) => void;
+  onTransport: (key: string, action: TransportAction) => void;
   onFocus: (key: string, tab?: string) => void;
   onVolume: (key: string, value: number) => void;
   top?: React.ReactNode; // shown above the units: the bar for all sound
+}
+
+interface MenuAt {
+  key: string;
+  x: number;
+  y: number;
+  keyboard: boolean;
 }
 
 const FLAT = [0, 0, 0, 0, 0];
@@ -30,12 +43,26 @@ function toneOf(s: Source): Tone {
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-export function Rack({ sources, displays, history, empty, onReorder, onBypass, onFocus, onVolume, top }: Props) {
+export function Rack(props: Props) {
+  const { sources, displays, history, empty, spotlight, accent, onReorder, onSpotlight, onBypass, onTransport, onFocus, onVolume, top } = props;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    // Space picks a deck up and puts it down; Enter is the deck's tap (the spotlight), and also puts a deck down
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
+    }),
   );
   const [dragging, setDragging] = useState(false);
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const droppedAt = useRef(-1e9); // a drop ends in a click on the deck: that click is not a tap
+  const menuNow = useRef(menu);
+  menuNow.current = menu;
+  const closeMenu = useCallback((refocus: boolean) => {
+    const m = menuNow.current;
+    setMenu(null);
+    if (m && refocus) document.querySelector<HTMLElement>(`[data-key="${CSS.escape(m.key)}"]`)?.focus({ preventScroll: true });
+  }, []);
   const keys = sources.map((s) => s.key);
   const signature = keys.join("|");
 
@@ -68,6 +95,7 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
 
   const onDragEnd = (e: DragEndEvent) => {
     setDragging(false);
+    droppedAt.current = performance.now();
     const { active, over } = e;
     if (!over || active.id === over.id) return;
     const from = keys.indexOf(String(active.id));
@@ -89,8 +117,14 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
             sensors={sensors}
             collisionDetection={closestCenter}
             modifiers={[restrictToVerticalAxis, restrictToParentElement]}
-            onDragStart={() => setDragging(true)}
-            onDragCancel={() => setDragging(false)}
+            onDragStart={() => {
+              setDragging(true);
+              setMenu(null);
+            }}
+            onDragCancel={() => {
+              setDragging(false);
+              droppedAt.current = performance.now();
+            }}
             onDragEnd={onDragEnd}
           >
             <SortableContext items={keys} strategy={verticalListSortingStrategy}>
@@ -112,7 +146,14 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
                       duckedByLabel={by ? (sameSite ? `the ${by.name} tab above` : shortLabel(by)) : undefined}
                       duckedByName={by ? (sameSite ? "the tab above" : by.name) : undefined}
                       duckedByNumber={sameSite ? `deck ${String(sources.findIndex((x) => x.key === s.duckedBy) + 1).padStart(2, "0")}` : undefined}
-                      onBypass={(v) => onBypass(s.key, v)}
+                      spot={spotlight.size === 0 ? undefined : spotlight.has(s.key) ? "on" : "off"}
+                      accent={spotlight.has(s.key) ? accent : undefined}
+                      onTap={() => {
+                        if (dragging || performance.now() - droppedAt.current < 350) return;
+                        onSpotlight(s.key, !spotlight.has(s.key));
+                      }}
+                      onMenu={(x, y, keyboard) => setMenu({ key: s.key, x, y, keyboard })}
+                      onTransport={(a) => onTransport(s.key, a)}
                       onFocus={() => onFocus(s.key, display.tab?.id)}
                       onVolume={(v) => onVolume(s.key, v)}
                     />
@@ -123,6 +164,28 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
           </DndContext>
         )}
       </div>
+      {menu && (() => {
+        const s = sources.find((x) => x.key === menu.key);
+        const d = s && displays.get(s.key);
+        if (!s || !d) return null;
+        const lit = spotlight.has(s.key);
+        return (
+          <DeckMenu
+            key={`${menu.key}@${menu.x},${menu.y}`}
+            x={menu.x}
+            y={menu.y}
+            keyboard={menu.keyboard}
+            name={d.name}
+            spotlit={lit}
+            others={spotlight.size - (lit ? 1 : 0)}
+            bypass={s.exempt}
+            onSpotlight={() => onSpotlight(s.key, !lit)}
+            onBypass={() => onBypass(s.key, !s.exempt)}
+            onJump={() => onFocus(s.key, d.tab?.id)}
+            onClose={closeMenu}
+          />
+        );
+      })()}
     </section>
   );
 }

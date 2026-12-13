@@ -37,6 +37,7 @@ namespace SoundBoard
         public string Title, Url, Favicon, Browser, BrowserKey, Key;
         public string Hold;          // what the connector is doing to it: fading | paused | muted | left | null
         public bool Audible, Muted, MutedByUs, Active;
+        public bool HasMedia, CanNext, CanPrevious;   // what the widget's play, next and previous can do in it (connector 0.6+)
         public double OwnLevel = -1; // its own volume, set on its row (connector 0.5+ remembers it); -1 = the site's
 
         /// <summary>Paused, muted or on its way there because of Sound Board, so it will play again once let go.</summary>
@@ -137,6 +138,9 @@ namespace SoundBoard
         private readonly uint _ourPid = (uint)Process.GetCurrentProcess().Id;
         private string _leader;
         private double _now;
+        /// <summary>The decks the person tapped: only these are heard until they are tapped off. Not saved.</summary>
+        private readonly HashSet<string> _spotlight = new HashSet<string>();
+        private int _commandSeq = 1000000000;                       // ids of one-off tab commands (play, pause, next, previous)
 
         public AudioEngine(Settings settings, AppPaths paths, MediaControls media)
         {
@@ -547,6 +551,7 @@ namespace SoundBoard
             if (_hiddenApps.Contains(id.Key)) return false;     // its tabs are listed one by one instead
             if (id.Hold == Hold.Paused || id.Hold == Hold.Pausing) return true;   // we owe it a "play", even if its audio stream closed
             if (id.SessionCount == 0) return false;
+            if (_spotlight.Contains(id.Key)) return true;       // in the spotlight: its deck stays, so it can be tapped off
             if (id.Ducked || id.Gain < 0.999) return true;
             return id.Activity.EverHeard && now - id.Activity.LastHeard < LingerMs;
         }
@@ -560,24 +565,15 @@ namespace SoundBoard
                 id.Present = present;
             }
 
-            var items = new List<PlanItem>();
-            foreach (var key in _settings.Order)
+            // a spotlit deck that went away (its tab closed, its app quit) leaves the spotlight
+            if (_spotlight.RemoveWhere(k => { Identity g; return !_ids.TryGetValue(k, out g) || !g.Present; }) > 0)
             {
-                Identity id;
-                if (!_ids.TryGetValue(key, out id) || !id.Present) continue;
-                if (TabsOnly && id.Type == "app") continue;
-                items.Add(new PlanItem
-                {
-                    Key = id.Key,
-                    Active = id.Playing,
-                    Exempt = _settings.Exempt.Contains(id.Key),
-                    CurrentlyDucked = id.Ducked,
-                    // held by us and will play again once let go, so it keeps the ones below it down for now
-                    MaybePlaying = id.Type == "app" ? HoldLogic.WillPlayWhenReleased(id.Hold, id.AnyActiveSession) : id.Tabs.Any(t => t.HeldByUs),
-                });
+                Log.Write(_spotlight.Count == 0 ? "spotlight: its deck went away, so it is off" : "spotlight: one of its decks went away");
+                _pushRequested = true;
             }
 
-            var plan = DuckPlanner.Plan(items, _settings.Enabled);
+            var items = PlanItems();
+            var plan = DuckPlanner.Plan(items, _settings.Enabled, _spotlight);
             foreach (var key in plan.AssumedActive)
             {
                 var id = _ids[key];
@@ -600,6 +596,28 @@ namespace SoundBoard
                 if (id.Type == "app") ApplyApp(id, duck, now, dt);
                 else ApplySite(id, duck, now, dt);
             }
+        }
+
+        /// <summary>The decks in the rack, top first, as the planner sees them.</summary>
+        private List<PlanItem> PlanItems()
+        {
+            var items = new List<PlanItem>();
+            foreach (var key in _settings.Order)
+            {
+                Identity id;
+                if (!_ids.TryGetValue(key, out id) || !id.Present) continue;
+                if (TabsOnly && id.Type == "app") continue;
+                items.Add(new PlanItem
+                {
+                    Key = id.Key,
+                    Active = id.Playing,
+                    Exempt = _settings.Exempt.Contains(id.Key),
+                    CurrentlyDucked = id.Ducked,
+                    // held by us and will play again once let go, so it keeps the ones below it down for now
+                    MaybePlaying = id.Type == "app" ? HoldLogic.WillPlayWhenReleased(id.Hold, id.AnyActiveSession) : id.Tabs.Any(t => t.HeldByUs),
+                });
+            }
+            return items;
         }
 
         private void OnBecamePresent(Identity id)
@@ -981,6 +999,7 @@ namespace SoundBoard
                 { "enabled", _settings.Enabled },
                 { "onboarded", _settings.Onboarded },
                 { "leader", _leader },
+                { "spotlight", _settings.Order.Where(_spotlight.Contains).Cast<object>().ToList() },
                 { "sources", sources },
                 { "browsers", browsers },
                 { "port", _server != null ? _server.Port : 0 },
@@ -1056,6 +1075,7 @@ namespace SoundBoard
                 // still producing sound underneath, even while faded to zero
                 { "active", id.Type == "app" ? id.AnyActiveSession : id.Tabs.Any(t => t.Audible) },
             };
+            d["controls"] = ControlsOf(id);
             if (id.Type == "app")
             {
                 d["exe"] = id.Exe;
@@ -1086,6 +1106,84 @@ namespace SoundBoard
             return d;
         }
 
+        /// <summary>Which of the widget's play, next and previous buttons work for it.</summary>
+        private Dictionary<string, object> ControlsOf(Identity id)
+        {
+            bool play = false, next = false, prev = false;
+            if (id.Type == "app")
+            {
+                var m = FindMedia(id);
+                if (m != null) { play = m.CanPlay || m.CanPause || m.Paused; next = m.CanNext; prev = m.CanPrevious; }
+            }
+            else
+            {
+                var t = TransportTab(id);
+                if (t != null) { play = t.HasMedia; next = t.CanNext; prev = t.CanPrevious || t.HasMedia; }
+            }
+            return new Dictionary<string, object> { { "play", play }, { "next", next }, { "prev", prev } };
+        }
+
+        /// <summary>The tab the widget's buttons act on: one making sound, else the first, if its connector can.</summary>
+        private TabInfo TransportTab(Identity id)
+        {
+            foreach (var t in id.Tabs.OrderByDescending(x => x.Audible))
+            {
+                BrowserConn c;
+                if (_conns.TryGetValue(t.Conn, out c) && c.SiteAccess && c.Features.Contains("transport")) return t;
+            }
+            return null;
+        }
+
+        /// <summary>A deck's play, pause, next or previous button in the widget.</summary>
+        private void Transport(string key, string action)
+        {
+            Identity id;
+            if (key == null || !_ids.TryGetValue(key, out id) || !id.Present) return;
+            if (action == "play")
+            {
+                if (_spotlight.Count > 0)
+                {
+                    // a spotlight is on: playing another deck adds it, so the two play together
+                    if (_spotlight.Add(key)) Log.Write("spotlight: " + key + " joined, played from the widget");
+                }
+                else if (_settings.Enabled && Keys.ShouldPromote(PlanItems(), key))
+                {
+                    Keys.Promote(_settings.Order, key);
+                    Keys.SettleAnchors(_settings.Order, SiteOf, new HashSet<string> { key });
+                    _settings.Unacked.Remove(key);
+                    _settingsDirty = true;
+                    Log.Write(key + ": played from the widget under one that plays, so it goes to the top");
+                }
+                // one we hold plays again by itself once nothing above holds it (the next tick); only press play on the rest
+                bool ours = id.Type == "app"
+                    ? id.Hold == Hold.Fading || id.Hold == Hold.Pausing || id.Hold == Hold.Paused || id.Hold == Hold.Lowered
+                    : id.Tabs.Any(t => t.HeldByUs);
+                if (ours) return;
+            }
+            if (Passive && !(TabsOnly && id.Type == "site")) return;   // a test copy only presses its test tabs' buttons
+
+            if (id.Type == "app")
+            {
+                var m = FindMedia(id);
+                string appId = m != null ? m.AppId : id.MediaAppId;
+                if (appId == null) return;
+                var cmd = action == "play" ? MediaCommand.Play : action == "pause" ? MediaCommand.Pause : action == "next" ? MediaCommand.Next : MediaCommand.Previous;
+                if (cmd == MediaCommand.Play) id.PlaySentAt = _now;
+                string exe = id.Exe;
+                _media.Send(appId, cmd, ok => { if (!ok) Log.Write(exe + ": Windows did not take " + action); });
+                return;
+            }
+            var tab = TransportTab(id);
+            if (tab == null || _server == null) return;
+            string step = action == "pause" ? "stop" : action;   // "pause" is the connector's own step at the end of a fade
+            var targets = action == "play" || action == "pause" ? id.Tabs.Where(t => t.Conn == tab.Conn).ToList() : new List<TabInfo> { tab };
+            foreach (var t in targets)
+                _server.Send(t.Conn, Json.Stringify(new Dictionary<string, object>
+                {
+                    { "type", "tab" }, { "id", ++_commandSeq }, { "tabId", t.Id }, { "steps", new List<object> { new object[] { step } } },
+                }));
+        }
+
         // ------------------------------------------------------------------------------------------
         // Commands from the widget UI
         // ------------------------------------------------------------------------------------------
@@ -1112,7 +1210,20 @@ namespace SoundBoard
                     break;
                 case "setEnabled":
                     _settings.Enabled = Json.Bool(msg, "value", true);
+                    if (!_settings.Enabled) _spotlight.Clear();     // off means nothing is held, a spotlight included
                     _settingsDirty = true;
+                    break;
+                case "spotlight":
+                    if (key == null) break;
+                    Identity lit;
+                    if (Json.Bool(msg, "value"))
+                    {
+                        if (_ids.TryGetValue(key, out lit) && lit.Present && _spotlight.Add(key)) Log.Write("spotlight: " + key + " on (" + _spotlight.Count + " in it)");
+                    }
+                    else if (_spotlight.Remove(key)) Log.Write("spotlight: " + key + " off" + (_spotlight.Count == 0 ? ", so everything plays as usual again" : ""));
+                    break;
+                case "transport":
+                    Transport(key, Json.Str(msg, "action"));
                     break;
                 case "setExempt":
                     if (key == null) break;
@@ -1359,6 +1470,9 @@ namespace SoundBoard
                     Hold = HoldOf(Json.Str(d, "hold")),
                     Browser = c.Name,
                     OwnLevel = Json.Get(d, "level") != null ? Level.Clamp(Json.Num(d, "level", -1), -1) : -1,
+                    HasMedia = Json.Bool(Json.Get(d, "controls") as Dictionary<string, object>, "media"),
+                    CanNext = Json.Bool(Json.Get(d, "controls") as Dictionary<string, object>, "next"),
+                    CanPrevious = Json.Bool(Json.Get(d, "controls") as Dictionary<string, object>, "prev"),
                 });
             }
             return list;

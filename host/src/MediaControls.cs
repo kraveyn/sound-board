@@ -15,8 +15,11 @@ namespace SoundBoard
     {
         public string AppId;          // the id Windows gives it: "Spotify.exe", "SpotifyAB.SpotifyMusic_...!Spotify", ...
         public string Exe;            // the exe that id was traced to, or null
-        public bool Playing, Paused, CanPause, CanPlay;
+        public bool Playing, Paused, CanPause, CanPlay, CanNext, CanPrevious;
     }
+
+    /// <summary>The buttons of a player.</summary>
+    internal enum MediaCommand { Play, Pause, Next, Previous }
 
     /// <summary>
     /// Windows' media controls, the same ones the media keys and the volume flyout use: which apps have a player, whether
@@ -56,15 +59,16 @@ namespace SoundBoard
         }
 
         /// <summary>Pauses that app's player. <paramref name="done"/> runs on this class's thread with whether Windows took it.</summary>
-        public void Pause(string appId, Action<bool> done) { Enqueue(appId, false, done); }
+        public void Pause(string appId, Action<bool> done) { Send(appId, MediaCommand.Pause, done); }
 
-        public void Play(string appId, Action<bool> done) { Enqueue(appId, true, done); }
+        public void Play(string appId, Action<bool> done) { Send(appId, MediaCommand.Play, done); }
 
-        private void Enqueue(string appId, bool play, Action<bool> done)
+        /// <summary>Presses one of the player's buttons. <paramref name="done"/> runs on this class's thread.</summary>
+        public void Send(string appId, MediaCommand command, Action<bool> done)
         {
             _queue.Enqueue(() =>
             {
-                bool ok = Call(appId, play);
+                bool ok = Call(appId, command);
                 if (done != null) done(ok);
             });
             _wake.Set();
@@ -117,12 +121,14 @@ namespace SoundBoard
                     Paused = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused,
                     CanPause = c != null && c.IsPauseEnabled,
                     CanPlay = c != null && c.IsPlayEnabled,
+                    CanNext = c != null && c.IsNextEnabled,
+                    CanPrevious = c != null && c.IsPreviousEnabled,
                 });
             }
             _sessions = list.ToArray();
         }
 
-        private bool Call(string appId, bool play)
+        private bool Call(string appId, MediaCommand command)
         {
             if (_mgr == null || string.IsNullOrEmpty(appId)) return false;
             foreach (var s in _mgr.GetSessions())
@@ -130,7 +136,15 @@ namespace SoundBoard
                 string id;
                 try { id = s.SourceAppUserModelId; } catch { continue; }
                 if (!string.Equals(id, appId, StringComparison.OrdinalIgnoreCase)) continue;
-                bool ok = Wait(play ? s.TryPlayAsync() : s.TryPauseAsync());
+                IAsyncOperation<bool> op;
+                switch (command)
+                {
+                    case MediaCommand.Play: op = s.TryPlayAsync(); break;
+                    case MediaCommand.Pause: op = s.TryPauseAsync(); break;
+                    case MediaCommand.Next: op = s.TrySkipNextAsync(); break;
+                    default: op = s.TrySkipPreviousAsync(); break;
+                }
+                bool ok = Wait(op);
                 try { Refresh(); } catch { }        // so the engine sees the change on its next tick
                 return ok;
             }

@@ -11,7 +11,7 @@
 
 const B = globalThis.browser || globalThis.chrome;
 const PROTOCOL = 2;
-const FEATURES = ['tabs', 'focus', 'mute', 'page', 'levels', 'update', 'access', 'tabLevels'];
+const FEATURES = ['tabs', 'focus', 'mute', 'page', 'levels', 'update', 'access', 'tabLevels', 'transport'];
 const PORTS = [47731, 47732, 47733, 47734];
 const LINGER_MS = 30 * 60 * 1000;      // a tab that played recently stays listed (as idle) this long
 const ALARM = 'soundboard-reconnect';
@@ -197,6 +197,59 @@ async function injectPage(target) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The widget's buttons (controls.js, in each page's own world): play, pause, next, previous, and which of them work.
+// ---------------------------------------------------------------------------------------------
+function controlsCall(op) {             // runs inside the page
+  const api = window.__soundBoardControls;
+  if (!api) return { missing: true };
+  try { return api.call(op, []) || null; } catch (e) { return null; }
+}
+
+async function controls(tabId, op) {
+  const target = { tabId, allFrames: true };
+  const run = () => B.scripting.executeScript({ target, world: 'MAIN', func: controlsCall, args: [op] });
+  let results;
+  try {
+    results = await run();
+    if ((results || []).some((r) => r && r.result && r.result.missing)) {
+      // a page that was open before this connector: add its buttons now (the site's own next and previous show up
+      // as its player sets them again, its on-page buttons straight away)
+      try {
+        await B.scripting.executeScript({ target, world: 'MAIN', files: ['controls.js'], injectImmediately: true });
+      } catch (e) {
+        await B.scripting.executeScript({ target, world: 'MAIN', files: ['controls.js'] });
+      }
+      results = await run();
+    }
+  } catch (e) {
+    return null;
+  }
+  const sum = { frames: 0, done: 0, media: false, next: false, prev: false };
+  for (const r of results || []) {
+    const v = r && r.result;
+    if (!v || typeof v !== 'object' || v.missing) continue;
+    sum.frames++;
+    if (Number.isFinite(v.done)) sum.done += v.done;
+    for (const k of ['media', 'next', 'prev']) if (v[k]) sum[k] = true;
+  }
+  return sum;
+}
+
+// What the buttons can do in each tab that plays, asked again when its page changes or every few seconds
+const caps = new Map();                 // tabId -> { url, at, media, next, prev }
+const CAPS_FRESH_MS = 6000;
+
+async function capsOf(t) {
+  const url = t.url || t.pendingUrl || '';
+  const known = caps.get(t.id);
+  if (known && known.url === url && Date.now() - known.at < CAPS_FRESH_MS) return known;
+  const r = await controls(t.id, 'caps');
+  const fresh = { url, at: Date.now(), media: !!(r && r.media), next: !!(r && r.next), prev: !!(r && r.prev) };
+  caps.set(t.id, fresh);
+  return fresh;
+}
+
 // Calls op in every frame of the tab and adds up the answers. Null when the tab can't be reached (the browser's
 // own pages, the web store, or no site access).
 async function page(tabId, op, args = []) {
@@ -232,6 +285,7 @@ async function page(tabId, op, args = []) {
 // it keeps through reloads while it stays on the same site), mute, unmute.
 // ---------------------------------------------------------------------------------------------
 const PAGE_STEPS = new Set(['hold', 'pause', 'release', 'rise', 'reset', 'state', 'level']);
+const BUTTON_STEPS = new Set(['play', 'stop', 'next', 'prev']);   // the widget's own buttons (connector 0.6)
 const touched = new Set();              // tabs whose page we turned down or paused: let go of them if the app goes away
 
 function saveTouched() {
@@ -262,6 +316,12 @@ async function runStep(tabId, op, arg) {
     } catch (e) {
       return null;
     }
+  }
+  if (BUTTON_STEPS.has(op)) {
+    const r = await controls(tabId, op);
+    caps.delete(tabId);                 // a new track may offer other buttons
+    scheduleSnapshot(400);
+    return r;
   }
   if (!PAGE_STEPS.has(op)) return null;
   const r = await page(tabId, op, op === 'level' ? [Number(arg)] : op === 'hold' || op === 'release' || op === 'rise' ? [clampMs(arg)] : []);
@@ -352,6 +412,7 @@ async function setLevels(next, keep) {
 // ---------------------------------------------------------------------------------------------
 const SCRIPTS = [
   { id: 'sb-page', js: ['page.js'], world: 'MAIN' },
+  { id: 'sb-controls', js: ['controls.js'], world: 'MAIN' },
   { id: 'sb-level', js: ['content.js'] },
 ];
 
@@ -493,6 +554,9 @@ async function snapshot() {
       ...(own !== null ? { level: own } : {}),
     });
   }
+  // which of the widget's buttons work in each, asked of all the tabs at once
+  const asked = await Promise.all(out.map((o) => capsOf(tabs.find((t) => t.id === o.id))));
+  out.forEach((o, i) => { o.controls = { media: asked[i].media, next: asked[i].next, prev: asked[i].prev }; });
   for (const id of Object.keys(lastAudible)) if (!openIds.has(id)) delete lastAudible[id];
   let dropped = false;
   for (const id of Object.keys(tabLevels)) if (!openIds.has(id)) { delete tabLevels[id]; dropped = true; }
@@ -530,6 +594,7 @@ B.tabs.onUpdated.addListener((tabId, info) => {
 });
 B.tabs.onRemoved.addListener((tabId) => {
   delete lastAudible[tabId];
+  caps.delete(tabId);
   if (touched.delete(tabId)) saveTouched();
   if (tabLevels[tabId]) {
     delete tabLevels[tabId];

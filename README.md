@@ -35,6 +35,8 @@ WebView2 Runtime, which Windows 11 already has.
   you leave them. Put the bar somewhere you don't need, like a corner. Another window that stays on
   top (Task Manager, a picture-in-picture video) doesn't cover it for long; the Start menu, the
   taskbar, menus and screenshot tools are left alone.
+- **Not in Alt+Tab.** Like the taskbar and the tray, it stays out of Alt+Tab and Task View: the bar
+  and the tray icon open it.
 - **Pin** (top right): keeps the widget open when you click another app.
 - **–** (top right): folds it up into its bar now, kept open or not. Alt+F4 does the same. To take it
   off the screen altogether, quit Sound Board.
@@ -43,6 +45,14 @@ WebView2 Runtime, which Windows 11 already has.
 - **All sound** (the bar at the top of the rack): Windows' own master volume. The speaker button mutes.
 - **Each deck's bar**: that app's own volume in Windows, or that tab's volume in your browser. A tab
   keeps its volume when its page reloads, and new tabs of the site start at the last one you set.
+- **Player buttons** (⏮ ⏯ ⏭, on the deck's name line while you hover it): the app's or tab's own
+  previous, play or pause, and next. Apps get them through Windows' media controls (the media keys'
+  own), tabs through the connector: the site's own next and previous where it has them (YouTube,
+  YouTube Music, Spotify and SoundCloud on the web, and any site that offers them to the media keys),
+  and back to the start of the video otherwise. A button the player doesn't offer is greyed out, and a
+  deck with no player at all has none.
+- **↗** (on the deck, on hover): jumps to that app or tab.
+- **Right-click a deck** (or the keyboard's menu key): *Spotlight*, *Bypass* and *Jump to it*.
 - **⋮** (top right): *Fade timing…*, *Split browser tabs…*, *Replay the intro*, *Quit Sound Board*.
 
 Click the tray icon to open the widget. Right-click it for *Open Sound Board*, *Power on*, *Start with
@@ -66,7 +76,18 @@ Quitting plays everything it paused again and puts every volume back.
 - **Two tabs of one site** (two YouTube videos, say) get a deck each. A new tab goes right above its
   site's other tabs, wherever you put that site, so while it plays they pause, and they play again
   after. Drag a tab's deck and the site's next tabs go there too.
-- **Bypass** (the shield on a deck, on hover): that deck is never paused and never pauses anything else.
+- **Play on a lower deck** (its ▶) while a deck above it plays: it goes to the top of the rack, the
+  rest move down one, and it plays. With nothing playing above, it just plays where it is. Pausing from
+  the widget is the same as pausing in the app: it stays paused until you play it again.
+- **Bypass** (right-click a deck): that deck is never paused and never pauses anything else.
+- **The spotlight.** Tap a deck (its icon, its name, anywhere but its buttons and its bar; Enter does
+  the same) and only that deck is heard: every other deck fades out and pauses, bypassed ones too, and
+  stays held while the spotlight is on, even if it is started by hand. The deck takes the colour of its
+  own logo (YouTube's red, Spotify's green), the others step back into the shade, and the title and the
+  bar show its logo. Tap a second deck and both play together, in a colour mixed from both, as two
+  lights mix (red and green make amber). Tap a deck again to take it out; with the last one out, the
+  rack decides as usual again. Turning Sound Board off, quitting, or closing the spotlit tab or app ends
+  it too. Pressing ▶ on another deck while a spotlight is on adds that deck to it.
 
 ## Fade timing
 
@@ -134,6 +155,9 @@ a token there and every screen follows. The rules it keeps:
 
 - **One hue for every grey.** All neutrals share hue 225; amber (signal) and green (live) keep their
   own hue in every shade. Shadows on a coloured surface are tinted with its colour.
+- **The spotlight's colour** is the one colour that isn't a token: a deck's own logo colour
+  (`ui/src/lib/naming.ts`, or read from its icon), toned in OKLCH to the brightness of the rest so
+  every brand sits right on the glass (`ui/src/lib/color.ts`). Two decks mix their hues as light does.
 - **Few edges.** Text sits 16 px in, text that follows a light or a number 36 px in, and backgrounds
   and hover highlights reach 8 px past the text they belong to.
 - **Words, not just colour, for urgency:** *Action needed:* when something stopped working, *Needed
@@ -148,9 +172,15 @@ a token there and every screen follows. The rules it keeps:
   **nothing scrolls sideways**, and **every control shows its focus ring** from the keyboard.
 - **Eased gradients**, never straight ramps; **slashed zeros** in paths and keys; opening quote marks
   and bullets **hang outside** the text edge; things that fade together **fade as one group**.
-- **No animation under 24 frames a second.** The first time a sheet or the menu opens, the graphics
-  card has to prepare its blur and frosted glass, which stalled for up to 0.3 s. Sound Board does that
-  work unseen while it starts, behind a still *Starting…* line (`ui/src/components/Warmup.tsx`).
+- **Every animation at the screen's own rate** (144 frames a second on a 144 Hz screen), never less.
+  The page animates only what the graphics card can move without redrawing (opacity, position, size)
+  wherever it can. The window steps once per refresh of its screen while it folds and opens: it waits
+  for the screen's vertical blank on a thread of its own (`host/src/FrameClock.cs`), where a Windows
+  timer ticked only 64 times a second. The first time a sheet, a menu or the spotlight shows, the
+  graphics card has to prepare its blur, frosted glass and glow, which stalled for up to 0.3 s. Sound
+  Board does that work unseen while it starts, behind a still *Starting…* line
+  (`ui/src/components/Warmup.tsx`). Started with Windows, as the bar, the page is held at the widget's
+  full size under the bar while it does, so all of it is drawn.
 
 ## Making it public: browser stores
 
@@ -202,8 +232,30 @@ again to use the new build; the next build deletes the old copy.
 
 ## Checked on this laptop (Windows 11, build 26300)
 
-- 125 automated checks of the ranking, pause, fade and tab rules, of where a new tab's deck goes, and of
-  where the widget opens from its bar, pass (`build.ps1` runs them).
+- 138 automated checks of the ranking, pause, fade and tab rules, of the spotlight and of a deck played
+  from the widget going to the top, of where a new tab's deck goes, and of where the widget opens from
+  its bar, pass (`build.ps1` runs them).
+- The 0.6 connector in a throwaway Firefox 162 against a sandbox copy on a test port, with test pages
+  playing the 20 Hz hum (27 checks, all passed): a player page's deck offered play, next and previous,
+  and the page's own next, previous, pause and play ran when pressed in the widget; paused from the
+  widget it stayed paused; a plain page offered play and previous but no next; tapping the lower of two
+  tabs put it in the spotlight, it played and the one above was held (also when started by hand), and
+  tapping it again let the rack decide again; ▶ on the lower tab while the upper one played took it to
+  the top; two tabs in the spotlight played together; a spotlit tab closing ended the spotlight; and
+  when the app quit, nothing was left paused. The page drew every frame at the screen's 144 Hz while the
+  spotlight went on and off (worst 7.4 ms).
+- 0.6 in the real window (a watch-only copy, text size 120%, a 144 Hz screen): folding up and opening
+  stepped once per refresh, 28 to 30 steps in about 0.19 s with no step longer than 7.1 ms (0.5 took 12
+  steps up to 16 ms apart); it was left out of Alt+Tab and stayed in front, glass and all; the page drew
+  every frame at 144 Hz while the spotlight went on and off, the player buttons came in on hover, and
+  the deck's menu opened and closed (worst frame 7.1 to 7.5 ms). Started as the bar (as with Windows),
+  the warm-up ran at the widget's full size under the bar, which looked as it always does, and was done
+  in 2.1 to 2.4 s. On a brand-new install the very first spotlight dropped one frame (14 ms) while the
+  graphics card prepared its programs for good; with those kept, as on every later start, the first
+  spotlight held 144 Hz too (worst 7.2 ms).
+- 0.6 look in the widget preview at text size 100% and 120% (the 0.5 screens, and the spotlight on one
+  and two decks, a hovered deck's player buttons, the deck's menu, and the bar with the spotlight's
+  logos): nothing scrolls sideways, no button text wraps, no small text is thin.
 - 0.5 in the real window (a watch-only copy, text size 120%), in front of test windows of its own: the
   title stayed on the same pixel while the widget folded up into its bar and opened again (12 steps in
   about 0.18 s, the page's worst frame 14 ms); resting the pointer on the bar opened it without taking

@@ -2,7 +2,7 @@
 // It simulates a few sources and runs the same rules as host/src/Planner.cs: the ones below something playing fade out and pause.
 import { FADE_DEFAULTS, FADE_IN_MAX, FADE_OUT_MAX, fadeStep } from "./fades";
 import { PREVIEW_HEIGHT, PREVIEW_WIDTH } from "./previewSize";
-import type { BrowserStatus, EngineState, Hold, HostEnv, HostMessage, MasterVolume, Source, Tab, UiMessage } from "./types";
+import type { BrowserStatus, Controls, EngineState, Hold, HostEnv, HostMessage, MasterVolume, Source, Tab, UiMessage } from "./types";
 import { clamp } from "./utils";
 
 type Listener = (msg: HostMessage) => void;
@@ -33,6 +33,16 @@ interface Sim {
 }
 
 const TICK = 50;
+
+const SONGS = ["Velvet Static - Slow Hours", "Paper Lanterns - Slow Hours", "Low Tide Radio - Slow Hours"];
+
+// which of each preview deck's player buttons work, as the connector and Windows report them
+const CONTROLS: Record<string, Controls> = {
+  "app:spotify.exe": { play: true, next: true, prev: true },
+  "tab:Opera GX#204": { play: true, next: false, prev: true },
+  "tab:Opera GX#311": { play: true, next: true, prev: true },
+  "tab:Opera GX#318": { play: true, next: true, prev: true },
+};
 const APP_HOLD = 1500;
 const SITE_HOLD = 500;
 
@@ -89,7 +99,9 @@ export class MockHost {
   private sims: Sim[] = [];
   private order: string[] = [];
   private exempt = new Set<string>();
+  private spotlight = new Set<string>(); // decks tapped into the spotlight: only these are heard
   private unacked = new Set<string>();
+  private track = 0; // which song the preview's Spotify is on
   private enabled = true;
   private fadeOut = FADE_DEFAULTS.fadeOutMs;
   private fadeIn = FADE_DEFAULTS.fadeInMs;
@@ -118,7 +130,7 @@ export class MockHost {
   barSize: { width: number; height: number } | null = null;
   private env: HostEnv = {
     type: "env",
-    version: "0.5.0",
+    version: "0.6.0",
     extensionPath: "C:\\Sound Board\\browser-extension",
     firefoxExtensionPath: "C:\\Sound Board\\browser-extension-firefox",
     defaultBrowser: "Opera GX",
@@ -195,12 +207,51 @@ export class MockHost {
       this.pingUntil = this.t + 700;
       return;
     }
+    this.setPlaying(key, !this.isOn(key));
+  }
+  private setPlaying(key: string, on: boolean) {
     if (this.auto) {
-      // freeze the current picture, then flip the one that was clicked
+      // freeze the current picture, then change the one that was pressed
       this.auto = false;
       for (const s of this.sims) this.manual.set(s.key, s.wants);
     }
-    this.manual.set(key, !this.isOn(key));
+    this.manual.set(key, on);
+  }
+
+  /** A deck's own play, pause, next and previous, as the host does them (AudioEngine.Transport). */
+  private transport(key: string, action: "play" | "pause" | "next" | "prev") {
+    const s = this.sims.find((x) => x.key === key);
+    if (!s || !s.present) return;
+    if (action === "play") {
+      if (this.spotlight.size > 0) this.spotlight.add(key); // a spotlight is on: it joins it
+      else if (this.enabled && this.shouldPromote(key)) {
+        this.order = [key, ...this.order.filter((k) => k !== key)];
+        this.unacked.delete(key);
+      }
+      if (!(s.ducked && s.wants)) this.setPlaying(key, true); // one held by us plays again by itself
+      return;
+    }
+    if (action === "pause") {
+      this.setPlaying(key, false);
+      return;
+    }
+    if (key === "app:spotify.exe") {
+      this.track = (this.track + (action === "next" ? 1 : SONGS.length - 1)) % SONGS.length;
+      s.subtitle = SONGS[this.track];
+      return;
+    }
+    this.notice(action === "next" ? "On Windows this skips to the next one" : "On Windows this goes back to the last one");
+  }
+
+  /** Keys.ShouldPromote: a deck played from the widget goes to the top when one above it plays, or it is held. */
+  private shouldPromote(key: string) {
+    for (const k of this.order) {
+      const s = this.sims.find((x) => x.key === k);
+      if (!s || !s.present) continue;
+      if (k === key) return s.ducked;
+      if (s.playing && !this.exempt.has(k)) return true;
+    }
+    return false;
   }
 
   // ---- messages from the UI ------------------------------------------------------------------
@@ -216,6 +267,15 @@ export class MockHost {
         break;
       case "setEnabled":
         this.enabled = msg.value;
+        if (!msg.value) this.spotlight.clear();
+        break;
+      case "spotlight":
+        if (msg.value) {
+          if (this.sims.some((s) => s.key === msg.key && s.present)) this.spotlight.add(msg.key);
+        } else this.spotlight.delete(msg.key);
+        break;
+      case "transport":
+        this.transport(msg.key, msg.action);
         break;
       case "setFades":
         this.fadeOut = clamp(Math.round(msg.fadeOutMs), 0, FADE_OUT_MAX);
@@ -374,9 +434,16 @@ export class MockHost {
     }
 
     // DuckPlanner.Plan: walk the rack from the top; the first source playing wins and everything below fades.
+    // A spotlight overrides that: only its decks are heard, every other one waits, Bypass or not.
+    for (const k of [...this.spotlight]) if (!this.sims.some((s) => s.key === k && s.present)) this.spotlight.delete(k);
+    const lit = this.enabled ? this.order.find((k) => this.spotlight.has(k)) ?? null : null;
     let winner: string | null = null;
     const duck = new Map<string, string | null>();
-    for (const key of this.order) {
+    if (lit) {
+      winner = lit;
+      for (const key of this.order) duck.set(key, this.spotlight.has(key) ? null : lit);
+    }
+    for (const key of lit ? [] : this.order) {
       const s = this.sims.find((x) => x.key === key);
       if (!s || !s.present) continue;
       if (!this.enabled || this.exempt.has(key)) {
@@ -433,6 +500,7 @@ export class MockHost {
       isNew: this.unacked.has(s.key),
       music: s.music,
       active: s.wants,
+      controls: CONTROLS[s.key] ?? { play: false, next: false, prev: false },
     };
     if (s.type === "app") return { ...base, exe: s.exe, subtitle: s.playing || s.ducked ? s.subtitle : null, icon: null, browser: false };
     const tab: Tab = {
@@ -461,6 +529,7 @@ export class MockHost {
       enabled: this.enabled,
       onboarded: this.onboarded,
       leader: this.leader,
+      spotlight: this.order.filter((k) => this.spotlight.has(k)),
       sources,
       browsers: this.connector === "none" ? [] : [{ id: 1, name: "Opera GX", tabs, status: this.connector }],
       port: 47731,

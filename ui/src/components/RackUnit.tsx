@@ -1,8 +1,9 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowUpRight, GripVertical, Pause, Shield, ShieldCheck, VolumeX } from "lucide-react";
+import { ArrowUpRight, GripVertical, Pause, Play, SkipBack, SkipForward, VolumeX } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { Display } from "@/lib/naming";
-import type { Source } from "@/lib/types";
+import type { Source, TransportAction } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Fit } from "./Fit";
 import { Hang, opensWithQuote } from "./Hang";
@@ -22,7 +23,15 @@ interface Props {
   duckedByName?: string;
   /** the shortest way to name it, by its number in the rack ("deck 01"), for when nothing else fits */
   duckedByNumber?: string;
-  onBypass: (value: boolean) => void;
+  /** a spotlight is on: this deck is in it, or waits in the shade */
+  spot?: "on" | "off";
+  /** the spotlight's colour, for a deck in it */
+  accent?: string;
+  /** a tap on the deck: into the spotlight, or out again */
+  onTap: () => void;
+  /** a right click, or the keyboard's menu key: the deck's menu, at that point */
+  onMenu: (x: number, y: number, keyboard: boolean) => void;
+  onTransport: (action: TransportAction) => void;
   onFocus: () => void;
   onVolume: (value: number) => void;
 }
@@ -33,18 +42,39 @@ const keepOut = {
   onKeyDown: (e: React.KeyboardEvent) => e.stopPropagation(),
 };
 
-export function RackUnit({ source, display, index, tone, history, duckedByLabel, duckedByName, duckedByNumber, onBypass, onFocus, onVolume }: Props) {
+export function RackUnit(props: Props) {
+  const { source, display, index, tone, history, duckedByLabel, duckedByName, duckedByNumber, spot, accent } = props;
+  const { onTap, onMenu, onTransport, onFocus, onVolume } = props;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: source.key });
 
   const hold = holdOf(source);
   const held = hold === "paused" || hold === "muted";
-  // the row dims in step with the fade, and stays dim while it is paused or muted
-  const fading = source.ducked || source.gain < 0.999;
-  const style: React.CSSProperties = {
+  // the row dims in step with the fade, and stays dim while it is paused or muted (a deck in the spotlight never is)
+  const fading = spot !== "on" && (source.ducked || source.gain < 0.999);
+  const style = {
     transform: CSS.Translate.toString(transform),
-    transition: [transition, "opacity 220ms ease", "background-color 200ms ease", "box-shadow 200ms ease"].filter(Boolean).join(", "),
-    opacity: isDragging ? 1 : held ? 0.55 : fading ? 0.55 + 0.45 * source.gain : 1,
-  };
+    transition: [transition, "opacity 240ms ease", "scale 280ms cubic-bezier(.2,.8,.2,1)", "background-color 200ms ease", "box-shadow 200ms ease", "--accent 320ms ease"]
+      .filter(Boolean)
+      .join(", "),
+    "--fade": isDragging ? 1 : held && spot !== "on" ? 0.55 : fading ? 0.55 + 0.45 * source.gain : 1,
+    ...(accent ? { "--accent": accent } : {}),
+  } as React.CSSProperties;
+
+  // the play button shows what pressing it will do; after a press it shows the new state at once, until the deck
+  // reports it (or a moment passes)
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  const sounding = !source.ducked && source.playing;
+  useEffect(() => {
+    if (wanted !== null && sounding === wanted) setWanted(null);
+  }, [sounding, wanted]);
+  useEffect(() => {
+    if (wanted === null) return;
+    const t = window.setTimeout(() => setWanted(null), 2500);
+    return () => window.clearTimeout(t);
+  }, [wanted]);
+  const showPause = wanted ?? sounding;
+  const controls = source.controls;
+  const transport = !!controls && (controls.play || controls.next || controls.prev);
 
   const above = duckedByLabel ?? "the deck above";
   const aboveShort = duckedByName ?? above;
@@ -83,7 +113,35 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
   }
 
   const status = hold === "paused" ? ", paused" : hold === "muted" ? ", muted" : source.playing ? ", playing" : "";
-  const label = `Deck ${index + 1}: ${display.name}${display.kind ? `, ${display.kind}` : ""}${status}`;
+  const label = `Deck ${index + 1}: ${display.name}${display.kind ? `, ${display.kind}` : ""}${status}${spot === "on" ? ", in the spotlight" : ""}`;
+
+  // a tap anywhere on the deck but its buttons and its volume bar
+  const onClick = (e: React.MouseEvent) => {
+    if (e.button !== 0 || (e.target as Element).closest("button, input, a, .vol-num")) return;
+    onTap();
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" && !isDragging && e.target === e.currentTarget && !e.repeat) {
+      e.preventDefault();
+      onTap();
+      return;
+    }
+    listeners?.onKeyDown?.(e); // Space picks the deck up, as before
+  };
+  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as Element).closest("input")) return; // the volume bar keeps its own
+    e.preventDefault();
+    const r = e.currentTarget.getBoundingClientRect();
+    const inside = e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
+    // the keyboard's menu key: the menu opens on the deck, by its name
+    if (inside && e.clientX + e.clientY > 0) onMenu(e.clientX, e.clientY, false);
+    else onMenu(r.left + 62, r.top + 26, true);
+  };
+  const press = (action: TransportAction) => {
+    if (action === "play") setWanted(true);
+    else if (action === "pause") setWanted(false);
+    onTransport(action);
+  };
 
   const canLevel = source.type === "app" || source.levelSupported !== false;
   const volume = source.volume ?? 1;
@@ -98,9 +156,15 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
       data-key={source.key}
       data-tone={tone}
       data-dragging={isDragging}
+      data-spot={spot}
+      data-transport={transport || undefined}
       className="unit animate-in fade-in slide-in-from-top-1 duration-300"
       {...attributes}
       {...listeners}
+      onKeyDown={onKeyDown}
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+      aria-pressed={spot === "on"}
       aria-label={label}
     >
       <div className="flex min-w-0 items-center gap-[10px]">
@@ -112,8 +176,8 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
 
         <SourceIcon display={display} tone={tone} />
 
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center">
+        <div className="relative min-w-0 flex-1">
+          <div className="name-line flex min-w-0 items-center">
             {/* the name comes first; badges that don't fit beside it step aside whole */}
             <span className={cn("name max-w-full flex-none truncate", opensWithQuote(display.name) && "has-hang")}>
               <Hang text={display.name} />
@@ -128,6 +192,26 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
           <div className={cn("detail mt-0.5 truncate", opensWithQuote(display.detail) && !source.ducked && !hold && "has-hang")} title={detailTitle}>
             {detail}
           </div>
+          {/* the player's own buttons, over the end of the name line while the deck is hovered */}
+          {transport && controls && (
+            <span className="transport" {...keepOut}>
+              <button className="tp-btn" disabled={!controls.prev} onClick={() => press("prev")} aria-label={`Previous, in ${display.name}`}>
+                <SkipBack className="size-3 fill-current" strokeWidth={2.4} />
+              </button>
+              <button
+                className="tp-btn tp-main"
+                disabled={!controls.play}
+                onClick={() => press(showPause ? "pause" : "play")}
+                aria-label={showPause ? `Pause ${display.name}` : `Play ${display.name}`}
+              >
+                <Play className="tp-ico size-3.5 fill-current" data-on={!showPause} strokeWidth={2.4} />
+                <Pause className="tp-ico size-3.5 fill-current" data-on={showPause} strokeWidth={2.4} />
+              </button>
+              <button className="tp-btn" disabled={!controls.next} onClick={() => press("next")} aria-label={`Next, in ${display.name}`}>
+                <SkipForward className="size-3 fill-current" strokeWidth={2.4} />
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="relative flex h-9 w-[52px] flex-none items-center justify-end">
@@ -143,21 +227,6 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
           <span className="actions">
             <button className="mini-btn" {...keepOut} onClick={onFocus} title="Jump to it" aria-label={`Jump to ${display.name}`}>
               <ArrowUpRight className="size-3.5" />
-            </button>
-            <button
-              className="mini-btn"
-              {...keepOut}
-              data-on={source.exempt}
-              aria-pressed={source.exempt}
-              aria-label="Bypass"
-              title={
-                source.exempt
-                  ? "Bypass is on: this is never paused, and never pauses anything else. Click to turn it off."
-                  : "Bypass: never pause this, and never let it pause anything else"
-              }
-              onClick={() => onBypass(!source.exempt)}
-            >
-              {source.exempt ? <ShieldCheck className="size-3.5" /> : <Shield className="size-3.5" />}
             </button>
           </span>
         </div>

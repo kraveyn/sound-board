@@ -1,5 +1,6 @@
 import { Power, Puzzle, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Chip } from "@/components/Chip";
 import { ConnectSheet } from "@/components/ConnectSheet";
 import { FadeSheet } from "@/components/FadeSheet";
@@ -8,6 +9,7 @@ import { Guide, NewNote } from "@/components/Guide";
 import { MasterBar } from "@/components/MasterBar";
 import { Rack } from "@/components/Rack";
 import { ResizeEdges } from "@/components/ResizeEdges";
+import { SpotLogos } from "@/components/SpotLogos";
 import { StatusStrip, statusOf } from "@/components/StatusStrip";
 import { TitleBar, type MenuItem } from "@/components/TitleBar";
 import { Warmup } from "@/components/Warmup";
@@ -15,7 +17,8 @@ import { Welcome } from "@/components/Welcome";
 import { bridge, isHost } from "@/lib/bridge";
 import { FADE_DEFAULTS } from "@/lib/fades";
 import { describe, type Display } from "@/lib/naming";
-import type { Source, UiMessage } from "@/lib/types";
+import { useSpotlight } from "@/lib/spotlight";
+import type { Source, TransportAction, UiMessage } from "@/lib/types";
 import { useEngine } from "@/lib/useEngine";
 
 const send = (msg: UiMessage) => bridge.send(msg);
@@ -41,7 +44,10 @@ export default function App() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [fadesOpen, setFadesOpen] = useState(false);
   const [warming, setWarming] = useState(true); // see Warmup
-  const warmed = useCallback(() => setWarming(false), []);
+  const warmed = useCallback(() => {
+    setWarming(false);
+    send({ type: "warmed" });
+  }, []);
   // right after a drag, show the new order until the engine reports it back
   const [local, setLocal] = useState<{ keys: string[]; at: number } | null>(null);
 
@@ -60,12 +66,16 @@ export default function App() {
   }, [state, local]);
 
   const displays = useMemo(() => new Map<string, Display>(sources.map((s) => [s.key, describe(s)] as const)), [sources]);
+  const spot = useSpotlight(state?.enabled ? state.spotlight : undefined, displays);
+  const logos = spot.list.length > 0 ? <SpotLogos spot={spot} displays={displays} /> : undefined;
 
   const onReorder = useCallback((keys: string[]) => {
     setLocal({ keys, at: Date.now() });
     send({ type: "reorder", keys });
   }, []);
   const onBypass = useCallback((key: string, value: boolean) => send({ type: "setExempt", key, value }), []);
+  const onSpotlight = useCallback((key: string, value: boolean) => send({ type: "spotlight", key, value }), []);
+  const onTransport = useCallback((key: string, action: TransportAction) => send({ type: "transport", key, action }), []);
   const onFocus = useCallback((key: string, tab?: string) => send({ type: "focus", key, tab }), []);
   const onVolume = useCallback((key: string, value: number) => send({ type: "setVolume", key, value }), []);
   const onMaster = useCallback((value: number) => send({ type: "setMaster", value }), []);
@@ -112,11 +122,13 @@ export default function App() {
     : undefined;
 
   if (view === "chip") {
-    const tone = state ? statusOf(state, displays).tone : "listen";
+    const st = state ? statusOf(state, displays) : null;
     return (
       <div className="shell shell-chip" data-backdrop={backdrop} data-off={off || undefined} style={glass}>
-        <Chip tone={tone} />
-        {warming && <Warmup env={env} menu={menu} onDone={warmed} />}
+        <Chip tone={st?.tone ?? "listen"} spot={logos} spotLabel={st?.tone === "spot" ? st.title : undefined} />
+        {/* started as the bar (with Windows): the app holds the page at the widget's full size while this runs, and
+            the warm-up is laid out at that size, not squeezed into the bar, so all of it is drawn and prepared */}
+        {warming && createPortal(<Warmup env={env} menu={menu} onDone={warmed} />, document.body)}
       </div>
     );
   }
@@ -143,6 +155,7 @@ export default function App() {
         onMinimize={() => send({ type: "minimize" })}
         menu={menu}
         note={env ? `Sound Board ${env.version}` : undefined}
+        spot={logos}
       />
 
       {/* everything a sheet can cover: it blurs itself while one is open (see .stage) */}
@@ -160,7 +173,7 @@ export default function App() {
         />
       ) : (
         <>
-          <StatusStrip state={state} displays={displays} onPower={onPower} />
+          <StatusStrip state={state} displays={displays} accent={spot.accent} onPower={onPower} />
           <div className="dim-off flex min-h-0 flex-1 flex-col">
             {guiding ? (
               <Guide
@@ -185,8 +198,12 @@ export default function App() {
               history={history}
               empty={<EmptyRack guiding={guiding} />}
               top={<MasterBar master={state.master} onVolume={onMaster} onMute={onMasterMute} />}
+              spotlight={spot.keys}
+              accent={spot.accent}
               onReorder={onReorder}
+              onSpotlight={onSpotlight}
               onBypass={onBypass}
+              onTransport={onTransport}
               onFocus={onFocus}
               onVolume={onVolume}
             />

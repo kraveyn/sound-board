@@ -5,11 +5,13 @@ import { cn, listNames } from "@/lib/utils";
 import { Fit } from "./Fit";
 import { Hang, opensWithQuote } from "./Hang";
 
-type Tone = "live" | "hold" | "idle" | "off" | "listen";
+type Tone = "live" | "hold" | "idle" | "off" | "listen" | "spot";
 
 interface Status {
   tone: Tone;
   title: string;
+  /** shorter titles, for when it doesn't fit */
+  shorterTitle?: string[];
   /** the line under the title, then shorter ways to say it for when it doesn't fit */
   detail: string;
   shorter?: string[];
@@ -36,6 +38,23 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
   }
   if (sources.length === 0) {
     return { tone: "listen", title: "Listening for sound", detail: "Anything that plays gets a deck below.", shorter: ["Sounds get a deck below."] };
+  }
+
+  // the decks tapped into the spotlight: only they are heard
+  const lit = (state.spotlight ?? []).filter((k) => sources.some((s) => s.key === k));
+  if (lit.length > 0) {
+    // two tabs of one site are "2 YouTube tabs", not "YouTube and YouTube"
+    const counts = new Map<string, number>();
+    for (const k of lit) counts.set(name(k), (counts.get(name(k)) ?? 0) + 1);
+    const names = [...counts].map(([n, k]) => (k > 1 ? `${k} ${n} tabs` : n));
+    const one = lit.length === 1;
+    return {
+      tone: "spot",
+      title: `Spotlight on ${listNames(names)}`,
+      shorterTitle: names.length > 1 ? [`On ${listNames(names)}`, `Spotlight on ${lit.length} decks`] : undefined,
+      detail: `Everything else waits. Tap ${one ? "it" : "them"} again to end.`,
+      shorter: ["Everything else waits.", "The rest waits."],
+    };
   }
 
   if (state.leader) {
@@ -89,16 +108,18 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
 interface Props {
   state: EngineState;
   displays: Map<string, Display>;
+  /** the spotlight's colour, while one is on */
+  accent?: string;
   onPower: (on: boolean) => void;
 }
 
-export function StatusStrip({ state, displays, onPower }: Props) {
+export function StatusStrip({ state, displays, accent, onPower }: Props) {
   const st = statusOf(state, displays);
   const on = state.enabled;
   return (
     <section className="flex flex-none items-center gap-3 px-4 pb-3 pt-0.5">
       <div className="dim-off flex min-w-0 flex-1 items-center gap-3" aria-live="polite">
-        <span className="beacon" data-tone={st.tone} />
+        <span className="beacon" data-tone={st.tone} style={st.tone === "spot" && accent ? ({ "--accent": accent } as React.CSSProperties) : undefined} />
         <div className="min-w-0 flex-1">
           <div
             key={st.title}
@@ -107,7 +128,7 @@ export function StatusStrip({ state, displays, onPower }: Props) {
               opensWithQuote(st.title) && "has-hang",
             )}
           >
-            <Hang text={st.title} />
+            {st.shorterTitle ? <Fit options={[st.title, ...st.shorterTitle]} /> : <Hang text={st.title} />}
           </div>
           <Fit className="text-sm text-ink/55" options={[st.detail, ...(st.shorter ?? [])]} />
         </div>

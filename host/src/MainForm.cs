@@ -34,6 +34,9 @@ namespace SoundBoard
         private readonly AppPaths _paths;
         private WebView2 _web;
         private bool _webStarted, _uiReady, _quitting;
+        // started as the bar: the page is held at the widget's full size while it warms up, so the warm-up is drawn
+        // whole (in a page the bar's size, most of it would be cut off and never prepared); the bar clips it
+        private bool _warmHold, _warmed;
         private NotifyIcon _tray;
         private MenuItem _miEnabled, _miStartup;
         private string _pendingState;
@@ -45,7 +48,10 @@ namespace SoundBoard
         private readonly bool _startAsBar;
         private Point _home;                                        // the bar's top-left: where the title sits, unless the widget must move to fit
         private Size _bar;                                          // the bar: the title, as big as the page draws it
-        private readonly System.Windows.Forms.Timer _animTimer = new System.Windows.Forms.Timer { Interval = 10 };
+        private FrameClock _frames;                                 // steps the window once per screen refresh while it animates
+        private int _framePending;                                  // a step is posted to the window's thread and hasn't run yet
+        private int _animSteps;                                     // with SOUNDBOARD_TRACE=1: how evenly the last animation stepped
+        private double _animLastStep, _animLongest;
         private readonly System.Windows.Forms.Timer _watch = new System.Windows.Forms.Timer { Interval = 120 };
         private readonly Stopwatch _animClock = new Stopwatch();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -77,7 +83,13 @@ namespace SoundBoard
             try { if (File.Exists(paths.IconFile)) Icon = new Icon(paths.IconFile); } catch { }
 
             _engine.StateReady += OnEngineState;
-            _animTimer.Tick += (s, e) => AnimateTick();
+            _frames = new FrameClock(() =>
+            {
+                // one step per frame; a frame that comes while the last step still waits is skipped, never queued up
+                if (Interlocked.Exchange(ref _framePending, 1) != 0) return;
+                try { BeginInvoke((Action)(() => { _framePending = 0; AnimateTick(); })); }
+                catch (InvalidOperationException) { _framePending = 0; }   // the window is going away
+            });
             _watch.Tick += (s, e) => Watch();
             // Activated and Deactivate also fire for focus moving inside our own thread (WebView2 does that), so the
             // foreground window is what counts (see Watch); Deactivate only makes the shrink quicker.
@@ -99,6 +111,7 @@ namespace SoundBoard
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= 0x8;                   // WS_EX_TOPMOST
+                cp.ExStyle |= 0x80;                  // WS_EX_TOOLWINDOW: not in Alt+Tab or Task View (the bar and the tray open it)
                 return cp;
             }
         }
@@ -437,8 +450,17 @@ namespace SoundBoard
             if (_web != null && _web.Dock != DockStyle.Fill) _web.Dock = DockStyle.Fill;
         }
 
+        /// <summary>The warm-up is over: the page fits the bar again, unless the widget is opening or open by now.</summary>
+        private void EndWarmHold()
+        {
+            if (!_warmHold) return;
+            _warmHold = false;
+            if (_collapsed && !_animating) FitPage();
+        }
+
         private void AnimateTo(Rectangle target, Action done, int delayMs = 0)
         {
+            _warmHold = false;                                      // the animation sizes the page itself from here
             StopAnimation();
             _animFrom = Bounds;
             _animTo = target;
@@ -446,13 +468,15 @@ namespace SoundBoard
             _animDelay = delayMs;
             _animating = true;
             _animClock.Restart();
-            _animTimer.Start();
+            _animSteps = 0;
+            _animLongest = 0;
+            _frames.Start(Screen.FromRectangle(_animTo).DeviceName);
             AnimateTick();
         }
 
         private void AnimateTick()
         {
-            if (!_animating) { _animTimer.Stop(); return; }
+            if (!_animating) { _frames.Stop(); return; }
             double t = _animClock.Elapsed.TotalMilliseconds - _animDelay;
             if (t < 0) return;                                   // still waiting for the page
             double k = Math.Min(1.0, t / AnimateMs);
@@ -460,9 +484,12 @@ namespace SoundBoard
             Func<int, int, int> lerp = (a, b) => (int)Math.Round(a + (b - a) * e);
             SetRect(new Rectangle(lerp(_animFrom.X, _animTo.X), lerp(_animFrom.Y, _animTo.Y),
                                   lerp(_animFrom.Width, _animTo.Width), lerp(_animFrom.Height, _animTo.Height)));
+            if (_animSteps++ > 0) _animLongest = Math.Max(_animLongest, t - _animLastStep);
+            _animLastStep = t;
             if (k < 1) return;
-            _animTimer.Stop();
+            _frames.Stop();
             _animating = false;
+            if (Trace) Log.Write(string.Format("animation: {0} steps in {1:0} ms, longest step {2:0.0} ms, to {3}", _animSteps, t, _animLongest, _animTo));
             var done = _animDone;
             _animDone = null;
             if (done != null) done();
@@ -471,7 +498,7 @@ namespace SoundBoard
         private void StopAnimation()
         {
             if (!_animating) return;
-            _animTimer.Stop();
+            _frames.Stop();
             _animating = false;
             _animDone = null;
         }
@@ -596,6 +623,7 @@ namespace SoundBoard
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
                 if (_web != null) { _web.Dispose(); _web = null; }
+                if (_frames != null) { _frames.Dispose(); _frames = null; }
             }
             base.Dispose(disposing);
         }
@@ -747,6 +775,17 @@ namespace SoundBoard
                     SendView(!_animating);
                     UpdateUiActive();
                     _engine.RequestPush();
+                    if (!_warmed && _collapsed && !_animating)
+                    {
+                        _warmHold = true;
+                        HoldPage(FullRect(Scale()).Size);
+                        DelayThen(8000, EndWarmHold);                 // the page gives up after 6 s itself
+                    }
+                    break;
+                case "warmed":
+                    if (Trace) Log.Write("page warmed up" + (_warmHold ? ", at full size under the bar" : ""));
+                    _warmed = true;
+                    EndWarmHold();
                     break;
                 case "drag":
                     Point dragFrom = Location;

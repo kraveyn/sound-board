@@ -34,6 +34,7 @@ export interface Source {
   isNew: boolean;
   music: boolean;
   active?: boolean; // producing sound underneath, even while faded out
+  controls?: Controls; // which of the deck's play, next and previous buttons work
   // apps
   exe?: string;
   subtitle?: string | null;
@@ -43,6 +44,15 @@ export interface Source {
   host?: string;
   tabs?: Tab[];
 }
+
+/** The deck's own player buttons: play and pause (one button), next, previous. Shown only where they work. */
+export interface Controls {
+  play: boolean;
+  next: boolean;
+  prev: boolean;
+}
+
+export type TransportAction = "play" | "pause" | "next" | "prev";
 
 /** What a browser's connector needs, if anything. */
 export type BrowserStatus =
@@ -70,6 +80,8 @@ export interface EngineState {
   enabled: boolean;
   onboarded: boolean;
   leader: string | null;
+  /** The decks tapped into the spotlight, in rack order: only these are heard. Empty: none. */
+  spotlight?: string[];
   sources: Source[]; // in rack order, top first
   browsers: BrowserLink[];
   port: number;
@@ -130,6 +142,10 @@ export type UiMessage =
   | { type: "reorder"; keys: string[] }
   | { type: "setEnabled"; value: boolean }
   | { type: "setExempt"; key: string; value: boolean }
+  /** Tapped a deck: into the spotlight (only the spotlit decks are heard), or out of it again. */
+  | { type: "spotlight"; key: string; value: boolean }
+  /** One of a deck's player buttons. */
+  | { type: "transport"; key: string; action: TransportAction }
   | { type: "ack"; key: string }
   | { type: "ackAll" }
   | { type: "onboarded"; value: boolean }
@@ -140,4 +156,5 @@ export type UiMessage =
   | { type: "expand"; hover: boolean }
   | { type: "holdOpen"; value: boolean }
   /** A click inside the widget: if it opened on hover, it now stays open until you click elsewhere. */
-  | { type: "touch" };
+  | { type: "touch" }
+  | { type: "warmed" };

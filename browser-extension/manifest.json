@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Sound Board Connector",
   "short_name": "Sound Board",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Lets the Sound Board app on this PC see each tab that plays sound, pause just that tab when something higher in your list plays, and play it again after.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "alarms", "storage", "scripting"],
