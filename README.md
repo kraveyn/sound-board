@@ -1,7 +1,7 @@
 # Sound Board
 
 One sound at a time, on Windows.
-
+Fast, Lightweight and smooth audio source organizer.
 Everything that makes sound lines up in a rack. When something starts playing, whatever is below it fades out and
 pauses, then picks up where it left off once the sound above it stops.
 
