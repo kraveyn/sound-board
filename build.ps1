@@ -122,6 +122,10 @@ Sync-Folder $extSrc $ffOut
 $ff = Get-Content "$extSrc\manifest.json" -Raw | ConvertFrom-Json -AsHashtable
 $ff.Remove('minimum_chrome_version')
 $ff['background'] = [ordered]@{ scripts = @('background.js') }
+# Firefox's default policy for an MV3 add-on's own pages upgrades every ws:// link to wss://, so the connector
+# never reached the app (plain ws:// on 127.0.0.1, nothing ever logged). Its own policy keeps the default's
+# script rule and leaves that out.
+$ff['content_security_policy'] = [ordered]@{ extension_pages = "script-src 'self'" }
 $ff['browser_specific_settings'] = [ordered]@{ gecko = [ordered]@{
     id = '{01a26ca0-b033-7e41-b0c3-8ff52f69765b}'
     strict_min_version = '128.0'

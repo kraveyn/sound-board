@@ -1,0 +1,201 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FADE_DEFAULTS } from "@/lib/fades";
+import { describe, type Display } from "@/lib/naming";
+import type { BrowserLink, EngineState, HostEnv, Source } from "@/lib/types";
+import { ConnectSheet } from "./ConnectSheet";
+import { FadeSheet } from "./FadeSheet";
+import { Footer } from "./Footer";
+import { Guide, NewNote } from "./Guide";
+import { MasterBar } from "./MasterBar";
+import { Rack } from "./Rack";
+import { StatusStrip } from "./StatusStrip";
+import { MenuPanel, type MenuItem } from "./TitleBar";
+
+/*
+ * The first time a sheet or the menu opens, the graphics card has to prepare the effects it uses: the blur over
+ * the rack, the frosted glass, the shadows. On this laptop that took up to 180 ms, so the first opening stuttered
+ * at well under 24 frames a second. Here, as the widget starts, all of it is drawn once at 1% opacity, over a
+ * stand-in rack that plays like the real one, while the widget itself is still nearly invisible. Then the widget
+ * fades in, and every first opening is smooth. (Not 0%: what isn't drawn isn't prepared.) Each piece is faint on
+ * its own rather than inside one faint group: a group is drawn as a separate picture first, and the card prepares
+ * different programs for that than for drawing straight onto the widget, clipped by its corners, as the real ones are.
+ */
+
+type Phase = "open" | "ramp" | "settle";
+
+const noop = () => {};
+const BROWSERS: BrowserLink[] = [{ id: 0, name: "Browser", tabs: 1, status: "access" }];
+
+// a stand-in rack: one playing, one paused under it, one bypassed; their meters move like real ones
+const base = { level: 0.5, duckedBy: null, gain: 1, exempt: false, isNew: false, music: false, volume: 0.8 } as const;
+const SOURCES: Source[] = [
+  { ...base, key: "warm:a", type: "app", name: "Player", exe: "player.exe", playing: true, ducked: false, isNew: true },
+  { ...base, key: "warm:b", type: "app", name: "Music", exe: "music.exe", playing: false, ducked: true, duckedBy: "warm:a", gain: 0.3, hold: "paused", music: true },
+  { ...base, key: "warm:c", type: "app", name: "Chat", exe: "chat.exe", playing: true, ducked: false, exempt: true },
+];
+const STATE: EngineState = {
+  type: "state",
+  enabled: true,
+  onboarded: true,
+  leader: "warm:a",
+  sources: SOURCES,
+  browsers: BROWSERS,
+  port: 0,
+  fadeOutMs: FADE_DEFAULTS.fadeOutMs,
+  fadeInMs: FADE_DEFAULTS.fadeInMs,
+  master: { volume: 0.7, muted: false },
+};
+
+// A frame that comes within this counts as keeping up: 24 frames a second, the slowest any animation may run.
+const KEEPING_UP = 41;
+
+/** Calls `then` once at least `minMs` have passed and the last three frames each kept up. */
+function whenQuiet(minMs: number, then: () => void): () => void {
+  let raf = 0;
+  const start = performance.now();
+  let last = start;
+  let quick = 0;
+  const tick = (t: number) => {
+    quick = t - last < KEEPING_UP ? quick + 1 : 0;
+    last = t;
+    if (t - start >= minMs && quick >= 3) {
+      then();
+      return;
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  return () => cancelAnimationFrame(raf);
+}
+
+// An open sheet blurs the rack behind it by 6px, growing to that over a fifth of a second, and the graphics card
+// prepares a separate program for each band of blur sizes on the way, the smallest included. An animation would
+// skip bands while the first frames are slow, so the warm-up steps through the sizes itself, and holds each one
+// until two frames in a row have kept up: by then it was drawn. (All sizes at once, on layers of their own, left
+// the first opening slower than before: one layer at a time, as the real rack does it.) Then the rack greys out
+// once, as it does when Sound Board is turned off. The stand-in stays at 1% throughout (see .warmup). The real
+// rack is drawn faint at times and whole at others (as a sheet opens, it starts whole), and each is its own
+// program; so the last steps draw the stand-in whole, with only what's inside it faint.
+type Step = { filter: string; whole?: boolean };
+const STEPS: Step[] = [
+  ...[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.25, 3.5, 3.75, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6].map(
+    (px) => ({ filter: `blur(${px}px) saturate(${1 - (0.15 * px) / 6})` }),
+  ),
+  { filter: "saturate(0.2)" },
+  { filter: "blur(0.1px) saturate(0.998)", whole: true },
+  { filter: "blur(6px) saturate(0.85)", whole: true },
+  { filter: "saturate(0.2)", whole: true },
+];
+
+function ramp(then: () => void): () => void {
+  const stages = [...document.querySelectorAll<HTMLElement>(".warmup .stage")];
+  const set = ({ filter = "", whole = false }: Partial<Step> = {}) => {
+    for (const el of stages) {
+      el.style.transition = filter ? "none" : "";
+      el.style.filter = filter;
+      el.toggleAttribute("data-whole", whole);
+    }
+  };
+  let raf = 0;
+  let step = -1;
+  let last = 0;
+  let quick = 2;
+  const tick = (t: number) => {
+    quick = last && t - last >= KEEPING_UP ? 0 : quick + 1;
+    last = t;
+    if (quick >= 2) {
+      quick = 0;
+      step++;
+      const s = STEPS[step];
+      if (!s) {
+        set();
+        then();
+        return;
+      }
+      set(s);
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  return () => {
+    cancelAnimationFrame(raf);
+    set();
+  };
+}
+
+interface Props {
+  env: HostEnv | null;
+  menu: MenuItem[];
+  onDone: () => void;
+}
+
+export function Warmup({ env, menu, onDone }: Props) {
+  const [phase, setPhase] = useState<Phase>("open");
+  const [tick, setTick] = useState(0);
+  const done = useRef(onDone);
+  done.current = onDone;
+
+  // draw the sheets and the menu; then blur what's behind them the way an open sheet does, size by size, and back
+  useEffect(() => {
+    if (phase === "open") return whenQuiet(60, () => setPhase("ramp"));
+    if (phase === "ramp") return ramp(() => setPhase("settle"));
+    return whenQuiet(120, () => done.current());
+  }, [phase]);
+
+  // Each step waits until the frames come quickly again, so nothing is cut short; the very first start on a PC can
+  // take a couple of seconds. Never hold the widget back for longer than this, even where no frames come at all
+  // (a window that isn't on screen).
+  useEffect(() => {
+    const t = window.setTimeout(() => done.current(), 6000);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  // the stand-in meters move, as real ones do
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((n) => n + 1), 90);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const displays = useMemo(() => new Map<string, Display>(SOURCES.map((s) => [s.key, describe(s)] as const)), []);
+  const history = new Map(SOURCES.map((s, i) => [s.key, [0, 1, 2, 3, 4].map((k) => 0.2 + 0.7 * Math.abs(Math.sin((tick + k) * 0.9 + i)))] as const));
+
+  return (
+    <div className="warmup" aria-hidden="true" ref={(el) => el?.setAttribute("inert", "")}>
+      <div className="shell">
+        {/* laid out as the app lays out the real one: the title bar's height, then the stage */}
+        <div className="h-10 flex-none" />
+        <div className="stage">
+          <StatusStrip state={STATE} displays={displays} onPower={noop} />
+          <div className="dim-off flex min-h-0 flex-1 flex-col">
+            <Guide step="listen" count={1} connected={false} onNext={noop} onBack={noop} onConnect={noop} onDone={noop} />
+            <NewNote sources={SOURCES} displays={displays} onAck={noop} />
+            <Rack
+              sources={SOURCES}
+              displays={displays}
+              history={history}
+              empty={null}
+              top={<MasterBar master={STATE.master} onVolume={noop} onMute={noop} />}
+              onReorder={noop}
+              onBypass={noop}
+              onFocus={noop}
+              onVolume={noop}
+            />
+            <Footer browsers={BROWSERS} fadeOutMs={STATE.fadeOutMs} fadeInMs={STATE.fadeInMs} onConnect={noop} onFades={noop} />
+          </div>
+        </div>
+        <ConnectSheet open env={env} browsers={BROWSERS} onClose={noop} />
+        <FadeSheet
+          open
+          fadeOutMs={FADE_DEFAULTS.fadeOutMs}
+          fadeInMs={FADE_DEFAULTS.fadeInMs}
+          browsers={[]}
+          onChange={noop}
+          onClose={noop}
+        />
+        <div className="absolute right-2.5 top-1.5">
+          <MenuPanel menu={menu} onPick={noop} note="Sound Board" />
+        </div>
+      </div>
+    </div>
+  );
+}

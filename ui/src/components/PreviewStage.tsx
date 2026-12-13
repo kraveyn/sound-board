@@ -2,6 +2,7 @@ import { Bell, Clapperboard, Music2, Play, type LucideIcon } from "lucide-react"
 import { useEffect, useReducer, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { bridge } from "@/lib/bridge";
+import { blendStops, fadeStops } from "@/lib/gradient";
 import { cn } from "@/lib/utils";
 import { Logo } from "./Logo";
 
@@ -11,6 +12,24 @@ interface Control {
   icon: LucideIcon;
   momentary?: boolean;
 }
+
+// The pretend desktop behind the widget. Every fade is eased.
+const WALLPAPER = [
+  `radial-gradient(55% 65% at 12% 18%, ${fadeStops("255 128 64", 0.55, 62)})`,
+  `radial-gradient(45% 55% at 88% 12%, ${fadeStops("64 118 255", 0.5, 60)})`,
+  `radial-gradient(60% 60% at 70% 95%, ${fadeStops("18 181 165", 0.42, 62)})`,
+  `radial-gradient(40% 40% at 35% 80%, ${fadeStops("220 60 140", 0.35, 60)})`,
+  `linear-gradient(160deg, ${blendStops("16 19 28", "7 8 12")})`,
+].join(",");
+const REEL = `linear-gradient(170deg, ${blendStops("255 122 69", "224 69 123", 0, 45)}, ${blendStops("224 69 123", "91 60 196", 45, 100)})`;
+
+// Windows' Text size setting (Settings > Accessibility > Text size) zooms the real window's page as a whole: at 120%
+// the 352 px window holds a 293 px page. ?textscale=120 shows the preview the same way.
+const TEXT_SCALE = (() => {
+  const v = Number(new URLSearchParams(window.location.search).get("textscale"));
+  return v >= 100 && v <= 225 ? v / 100 : 1;
+})();
+const WIDTH = 352 / TEXT_SCALE, HEIGHT = 560 / TEXT_SCALE, CHIP_WIDTH = 164 / TEXT_SCALE, CHIP_HEIGHT = 40 / TEXT_SCALE;
 
 const CONTROLS: Control[] = [
   { key: "site:instagram.com", label: "Instagram reel", icon: Clapperboard },
@@ -61,24 +80,17 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0"
-        style={{
-          background:
-            "radial-gradient(55% 65% at 12% 18%, rgba(255,128,64,.55), transparent 62%)," +
-            "radial-gradient(45% 55% at 88% 12%, rgba(64,118,255,.5), transparent 60%)," +
-            "radial-gradient(60% 60% at 70% 95%, rgba(18,181,165,.42), transparent 62%)," +
-            "radial-gradient(40% 40% at 35% 80%, rgba(220,60,140,.35), transparent 60%)," +
-            "linear-gradient(160deg, #10131c, #07080c)",
-        }}
+        style={{ background: WALLPAPER }}
       />
 
       <div className="relative z-10 mx-auto flex min-h-screen max-w-[1100px] flex-col items-center gap-8 px-5 py-8 md:flex-row md:items-end md:justify-between md:px-10 md:py-12">
-        <aside className="w-full max-w-[340px] self-start rounded-[14px] bg-[rgb(18_19_24/0.55)] p-4 shadow-[0_20px_50px_-12px_rgb(0_0_0/0.5),inset_0_0_0_1px_rgb(255_255_255/0.08)] backdrop-blur-xl">
-          <div className="flex items-center gap-2">
+        <aside className="w-full max-w-[340px] self-start rounded-xl bg-[hsl(var(--surface-sheet)/0.55)] p-4 shadow-[0_20px_50px_-12px_hsl(var(--shade)/0.5),inset_0_0_0_1px_hsl(var(--ink)/0.08)] backdrop-blur-xl">
+          <div className="flex items-center gap-1">
             <Logo className="size-4" />
-            <span className="font-display text-[13px] font-semibold">Sound Board</span>
-            <span className="eyebrow ml-1">Preview</span>
+            <span className="font-display text-base font-semibold">Sound Board</span>
+            <span className="eyebrow ml-2">Preview</span>
           </div>
-          <p className="mt-2 text-[12.5px] leading-[1.5] text-ink/65">
+          <p className="mt-2 text-md leading-[1.5] text-ink/65">
             The sounds here are pretend. On Windows the widget listens to your real apps and browser tabs, pauses what's below
             the one playing, and plays it again after. Click anywhere outside the widget to see it shrink to its chip.
           </p>
@@ -93,10 +105,10 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
                     refresh();
                   }}
                   className={cn(
-                    "flex h-9 items-center gap-2 rounded-[9px] px-2.5 text-left text-[12px] font-medium transition-colors",
+                    "flex h-9 min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-sm font-medium transition-colors",
                     on
-                      ? "bg-ink text-[rgb(20_21_25)]"
-                      : "bg-ink/[0.07] text-ink/75 shadow-[inset_0_0_0_1px_rgb(var(--ink)/0.08)] hover:bg-ink/[0.12] hover:text-ink",
+                      ? "bg-ink text-on-ink"
+                      : "bg-ink/[0.07] text-ink/75 shadow-[inset_0_0_0_1px_hsl(var(--ink)/0.08)] hover:bg-ink/[0.12] hover:text-ink",
                   )}
                 >
                   <c.icon className="size-3.5 flex-none" />
@@ -105,7 +117,7 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
               );
             })}
           </div>
-          <label className="mt-3 flex items-center justify-between gap-3 text-[12px] text-ink/70">
+          <label className="mt-3 flex items-center justify-between gap-3 text-sm text-ink/70">
             Play the demo by itself
             <Switch
               checked={mock?.autoDemo ?? false}
@@ -121,7 +133,7 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
           {/* an app window behind the widget, so there is something to see through the glass */}
           <div
             aria-hidden="true"
-            className="absolute -left-[150px] -top-[70px] hidden h-[330px] w-[430px] overflow-hidden rounded-[10px] bg-[#16181f] shadow-[0_30px_60px_-20px_rgb(0_0_0/0.7),inset_0_0_0_1px_rgb(255_255_255/0.06)] sm:block"
+            className="absolute -left-[150px] -top-[70px] hidden h-[330px] w-[430px] overflow-hidden rounded-[10px] bg-[#16181f] shadow-[0_30px_60px_-20px_hsl(var(--shade)/0.7),inset_0_0_0_1px_hsl(var(--ink)/0.06)] sm:block"
           >
             <div className="flex h-8 items-center gap-1.5 bg-[#1d2029] px-3">
               <span className="size-2.5 rounded-full bg-white/15" />
@@ -131,7 +143,7 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
             <div className="flex gap-3 p-3">
               <div
                 className="h-[270px] w-[152px] rounded-[8px]"
-                style={{ background: "linear-gradient(170deg,#ff7a45 0%,#e0457b 45%,#5b3cc4 100%)" }}
+                style={{ background: REEL }}
               />
               <div className="flex-1 space-y-2 pt-1">
                 <div className="h-3 w-3/4 rounded bg-white/25" />
@@ -142,13 +154,13 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="relative h-[560px] w-[352px]">
+          <div className="relative" style={{ width: WIDTH, height: HEIGHT }}>
             <div
               data-widget
-              className="absolute bottom-0 right-0 overflow-hidden rounded-[8px] bg-[rgb(36_37_42/0.42)] shadow-[0_30px_70px_-12px_rgb(0_0_0/0.65),0_0_0_1px_rgb(255_255_255/0.1)]"
+              className="absolute bottom-0 right-0 overflow-hidden rounded-[8px] bg-[hsl(var(--hue)_8%_15%/0.42)] shadow-[0_30px_70px_-12px_hsl(var(--shade)/0.65),0_0_0_1px_hsl(var(--ink)/0.1)]"
               style={{
-                width: collapsed ? 164 : 352,
-                height: collapsed ? 40 : 560,
+                width: collapsed ? CHIP_WIDTH : WIDTH,
+                height: collapsed ? CHIP_HEIGHT : HEIGHT,
                 // like the window: the content fades first, then it shrinks; growing back starts at once
                 transition: `width 190ms cubic-bezier(.33,1,.68,1) ${collapsed ? 140 : 0}ms, height 190ms cubic-bezier(.33,1,.68,1) ${collapsed ? 140 : 0}ms`,
                 backdropFilter: "blur(38px) saturate(1.7)",
@@ -165,7 +177,7 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
         <div
           key={toast.id}
           role="status"
-          className="fixed bottom-6 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-full bg-[rgb(24_25_30/0.9)] px-4 py-2 text-[12.5px] text-ink/90 shadow-[0_12px_30px_-8px_rgb(0_0_0/0.6),inset_0_0_0_1px_rgb(255_255_255/0.1)] backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-200"
+          className="fixed bottom-6 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-full bg-[hsl(var(--surface-menu)/0.9)] px-4 py-2 text-md text-ink/90 shadow-[0_12px_30px_-8px_hsl(var(--shade)/0.6),inset_0_0_0_1px_hsl(var(--ink)/0.1)] backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-200"
         >
           {toast.text}
         </div>

@@ -81,7 +81,7 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
     <section className="flex min-h-0 flex-1 flex-col">
       {top}
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-3 pl-3 pr-[2px] [scrollbar-gutter:stable]">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-3 pl-2 [scrollbar-gutter:stable]">
         {sources.length === 0 ? (
           empty
         ) : (
@@ -108,6 +108,7 @@ export function Rack({ sources, displays, history, empty, onReorder, onBypass, o
                       tone={toneOf(s)}
                       history={history.get(s.key) ?? FLAT}
                       duckedByLabel={by ? shortLabel(by) : undefined}
+                      duckedByName={by?.name}
                       onBypass={(v) => onBypass(s.key, v)}
                       onFocus={() => onFocus(s.key, display.tab?.id)}
                       onVolume={(v) => onVolume(s.key, v)}

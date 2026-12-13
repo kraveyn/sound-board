@@ -115,7 +115,7 @@ export class MockHost {
   collapsed = false;
   private env: HostEnv = {
     type: "env",
-    version: "0.4.0",
+    version: "0.4.1",
     extensionPath: "C:\\Sound Board\\browser-extension",
     firefoxExtensionPath: "C:\\Sound Board\\browser-extension-firefox",
     defaultBrowser: "Opera GX",
@@ -291,7 +291,7 @@ export class MockHost {
     this.sims = [
       this.make({ key: "app:spotify.exe", type: "app", name: "Spotify", exe: "spotify.exe", music: true, voice: "music", subtitle: "Velvet Static - Slow Hours", appearAt: 1200, seed: 0.3 }),
       this.make({ key: "site:instagram.com", type: "site", name: "instagram.com", host: "instagram.com", music: false, voice: "speech", tab: { id: "1:204", title: "Instagram", url: "https://www.instagram.com/reels/C9xQ2/" }, appearAt: 3000, seed: 1.7 }),
-      this.make({ key: "site:youtube.com", type: "site", name: "youtube.com", host: "youtube.com", music: false, voice: "video", tab: { id: "1:311", title: "Building a tiny desk studio - YouTube", url: "https://www.youtube.com/watch?v=q8Wn" }, appearAt: 6000, seed: 2.9 }),
+      this.make({ key: "site:youtube.com", type: "site", name: "youtube.com", host: "youtube.com", music: false, voice: "video", tab: { id: "1:311", title: "\u201CTiny desk\u201D studio build, part 2 - YouTube", url: "https://www.youtube.com/watch?v=q8Wn" }, appearAt: 6000, seed: 2.9 }),
       this.make({ key: "app:discord.exe", type: "app", name: "Discord", exe: "discord.exe", music: false, voice: "ping", subtitle: "#general", appearAt: 0, seed: 4.1 }),
     ];
   }

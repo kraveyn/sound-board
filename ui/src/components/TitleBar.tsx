@@ -52,9 +52,9 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
   };
 
   return (
-    <header onMouseDown={startDrag} className="relative z-30 flex h-10 flex-none items-center gap-2 pl-3.5 pr-1.5">
+    <header onMouseDown={startDrag} className="relative z-30 flex h-10 flex-none items-center gap-1 pl-4 pr-2.5">
       <Logo className="dim-off size-4 flex-none" />
-      <span className="dim-off font-display text-[12.5px] font-semibold tracking-[-0.005em] text-ink/90">Sound Board</span>
+      <span className="dim-off truncate font-display text-md font-semibold tracking-[-0.005em] text-ink/90">Sound Board</span>
 
       <div className="ml-auto flex items-center gap-0.5">
         <button
@@ -77,28 +77,14 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
             <EllipsisVertical className="size-4" />
           </button>
           {open && (
-            <div role="menu" className="menu absolute right-0 top-[34px] w-[212px] rounded-[10px] p-1 animate-in fade-in zoom-in-95 slide-in-from-top-1 duration-150">
-              {menu.map((m) => (
-                <Fragment key={m.label}>
-                  {m.divider && <div className="mx-2 my-1 h-px bg-ink/10" />}
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setOpen(false);
-                      m.onSelect();
-                    }}
-                    className={cn(
-                      "flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left text-[12.5px] text-ink/85 hover:bg-ink/[0.08] hover:text-ink",
-                      m.tone === "danger" && "hover:bg-[rgb(255_99_88/0.14)] hover:text-[rgb(255_160_150)]",
-                    )}
-                  >
-                    <m.icon className="size-[15px] opacity-75" />
-                    {m.label}
-                  </button>
-                </Fragment>
-              ))}
-              {note && <div className="mt-1 border-t border-ink/10 px-2.5 pb-1 pt-2 text-[11px] tabular-nums text-ink/35">{note}</div>}
-            </div>
+            <MenuPanel
+              menu={menu}
+              note={note}
+              onPick={(m) => {
+                setOpen(false);
+                m.onSelect();
+              }}
+            />
           )}
         </div>
 
@@ -107,5 +93,30 @@ export function TitleBar({ pinned, onPin, onHide, menu, note }: Props) {
         </button>
       </div>
     </header>
+  );
+}
+
+/** The "more" menu. Also drawn once, unseen, while the widget warms up (see Warmup). */
+export function MenuPanel({ menu, note, onPick }: { menu: MenuItem[]; note?: string; onPick: (m: MenuItem) => void }) {
+  return (
+    <div role="menu" className="menu absolute right-0 top-[34px] w-[212px] rounded-md p-1 animate-in fade-in zoom-in-95 slide-in-from-top-1 duration-150">
+      {menu.map((m) => (
+        <Fragment key={m.label}>
+          {m.divider && <div className="my-1 h-px bg-ink/10" />}
+          <button
+            role="menuitem"
+            onClick={() => onPick(m)}
+            className={cn(
+              "flex h-8 w-full items-center gap-2.5 rounded-sm px-2.5 text-left text-md text-ink/85 hover:bg-ink/[0.08] hover:text-ink",
+              m.tone === "danger" && "hover:bg-danger/[0.14] hover:text-[hsl(var(--danger-text))]",
+            )}
+          >
+            <m.icon className="size-[15px] flex-none opacity-75" />
+            <span className="truncate">{m.label}</span>
+          </button>
+        </Fragment>
+      ))}
+      {note && <div className="mt-1 border-t border-ink/10 px-2.5 pb-1 pt-2 text-xs font-medium tabular-nums text-ink/40">{note}</div>}
+    </div>
   );
 }

@@ -79,7 +79,8 @@ export function Chip({ tone, off }: Props) {
           }
         }}
       >
-        <span className="relative flex-none">
+        {/* the mark and its light overlap, so they fade as one when Sound Board is off */}
+        <span className="chip-mark relative flex-none">
           <Logo className="size-[15px]" />
           <span className="chip-dot" data-tone={tone} />
         </span>

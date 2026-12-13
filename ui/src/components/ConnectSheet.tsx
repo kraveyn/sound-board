@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { bridge } from "@/lib/bridge";
 import type { BrowserLink, HostEnv, InstalledBrowser } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { pillClass } from "@/lib/utils";
 
 const FALLBACK: InstalledBrowser[] = [
   { name: "Google Chrome", exe: "chrome.exe", extensionsUrl: "chrome://extensions" },
@@ -17,38 +17,36 @@ function shortPath(p: string) {
   return `${parts[0]}\\…\\${parts.slice(-3).join("\\")}`;
 }
 
+// The number sits on the content edge; the title and everything under it start at the text column.
 function Step({ n, title, children }: { n: number; title: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <li className="flex gap-3">
-      <span className="mt-[1px] grid size-5 flex-none place-items-center rounded-full bg-ink/[0.08] text-[10.5px] font-semibold tabular-nums text-ink/70">
+    <li className="flex gap-1">
+      <span className="mt-[2px] grid size-4 flex-none place-items-center rounded-full bg-ink/[0.09] text-2xs font-semibold tabular-nums text-ink/75">
         {n}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="text-[12.5px] font-semibold leading-5 text-ink/90">{title}</div>
+        <div className="text-md font-semibold leading-5 text-ink/90">{title}</div>
         {children && <div className="mt-1.5 flex flex-wrap items-center gap-1.5">{children}</div>}
       </div>
     </li>
   );
 }
 
+/** A line that needs saying. It leads with how urgent it is, in words. */
+function Notice({ tone = "signal", lead, children }: { tone?: "signal" | "quiet"; lead: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <div className="callout mt-3 text-sm leading-snug text-ink/75" data-tone={tone}>
+      <span className="font-semibold text-ink">{lead}</span> {children}
+    </div>
+  );
+}
+
+
 interface Props {
   open: boolean;
   env: HostEnv | null;
   browsers: BrowserLink[];
   onClose: () => void;
-}
-
-function Notice({ tone = "signal", children }: { tone?: "signal" | "quiet"; children: React.ReactNode }) {
-  return (
-    <div
-      className={cn(
-        "mt-3 rounded-[10px] px-3 py-2 text-[12px] leading-snug text-ink/75",
-        tone === "signal" ? "bg-signal/[0.09] shadow-[inset_0_0_0_1px_rgb(var(--signal)/0.22)]" : "bg-ink/[0.05] shadow-[inset_0_0_0_1px_rgb(var(--ink)/0.08)]",
-      )}
-    >
-      {children}
-    </div>
-  );
 }
 
 /** How to add the browser connector, so each tab becomes its own source. */
@@ -87,13 +85,13 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
 
   return (
     <div className="absolute inset-0 z-40 flex flex-col justify-end" role="dialog" aria-modal="true" aria-label="Split browser tabs">
-      <button className="absolute inset-0 bg-black/35 animate-in fade-in duration-200" aria-label="Close" onClick={onClose} />
-      <div className="sheet relative max-h-[94%] overflow-y-auto rounded-t-[14px] px-4 pb-4 pt-2.5 animate-in fade-in slide-in-from-bottom-8 duration-300">
+      <button className="scrim absolute inset-0 animate-in fade-in duration-200" aria-label="Close" onClick={onClose} />
+      <div className="sheet relative max-h-[94%] overflow-y-auto overflow-x-hidden rounded-t-xl pb-4 pl-4 pr-2 pt-2.5 [scrollbar-gutter:stable] animate-in fade-in slide-in-from-bottom-8 duration-300">
         <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-ink/20" />
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-[17px] font-semibold leading-tight tracking-[-0.015em]">Give every tab its own slot</h2>
-            <p className="mt-1.5 text-[12px] leading-[1.45] text-ink/60">
+            <h2 className="font-display text-xl font-semibold leading-tight tracking-[-0.015em]">Give every tab its own slot</h2>
+            <p className="mt-1.5 text-sm leading-[1.45] text-ink/65">
               Right now your browser counts as one source. With the connector, each tab that plays sound gets its own place in the
               rack, named after what's playing, and only that tab is paused.
             </p>
@@ -104,22 +102,20 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
         </div>
 
         {reload.length > 0 && (
-          <Notice>
-            <span className="font-semibold text-ink">The connector in {names(reload)} is from an older Sound Board.</span> Open the
-            extensions page below and press the reload arrow on Sound Board Connector, or restart {names(reload)}. This is the last time:
-            from now on it updates itself whenever Sound Board does.
+          <Notice lead={`Action needed: reload the connector in ${names(reload)}.`}>
+            It's from an older Sound Board. Open the extensions page below and press the reload arrow on Sound Board Connector, or
+            restart {names(reload)}. This is the last time: from now on it updates itself whenever Sound Board does.
           </Notice>
         )}
         {moved.length > 0 && (
-          <Notice>
-            <span className="font-semibold text-ink">The connector in {names(moved)} was loaded from another folder,</span> so it can't
-            update itself. Remove it on the extensions page, then load the folder in step 3 instead.
+          <Notice lead={`Action needed: load the connector again in ${names(moved)}.`}>
+            It was loaded from another folder, so it can't update itself. Remove it on the extensions page, then load the folder in
+            step 3 instead.
           </Notice>
         )}
         {access.length > 0 && (
-          <Notice>
-            <span className="font-semibold text-ink">{names(access)} hasn't let the connector into pages yet,</span> so its tabs are muted
-            instead of paused. It asks you once.
+          <Notice lead={`Needed once: allow tabs in ${names(access)}.`}>
+            Until then its tabs are muted instead of paused.
             <span className="mt-2 flex flex-wrap gap-1.5">
               {access.map((b) => (
                 <Button key={b.id} size="sm" onClick={() => bridge.send({ type: "askAccess", browser: b.id })}>
@@ -131,23 +127,14 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
           </Notice>
         )}
         {updating.length > 0 && (
-          <Notice tone="quiet">The connector in {names(updating)} is updating itself to the one that came with this Sound Board…</Notice>
+          <Notice tone="quiet" lead="No action needed.">
+            The connector in {names(updating)} is updating itself to match this Sound Board…
+          </Notice>
         )}
 
         <div className="mt-3.5 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Browser">
           {installed.map((b) => (
-            <button
-              key={b.name}
-              role="radio"
-              aria-checked={b.name === chosen.name}
-              onClick={() => setPick(b.name)}
-              className={cn(
-                "h-7 rounded-full px-3 text-[12px] font-medium transition-colors",
-                b.name === chosen.name
-                  ? "bg-ink font-semibold text-[rgb(20_21_25)]"
-                  : "bg-ink/[0.07] text-ink/70 shadow-[inset_0_0_0_1px_rgb(var(--ink)/0.08)] hover:bg-ink/[0.12] hover:text-ink",
-              )}
-            >
+            <button key={b.name} role="radio" aria-checked={b.name === chosen.name} onClick={() => setPick(b.name)} className={pillClass(b.name === chosen.name)}>
               {b.name}
             </button>
           ))}
@@ -173,11 +160,11 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
           </Step>
           {firefox ? (
             <Step n={2} title="Click This Firefox, if it isn't open already">
-              <span className="text-[11.5px] leading-snug text-ink/50">It's in the list on the left of that page.</span>
+              <span className="text-sm leading-snug text-ink/55">It's in the list on the left of that page.</span>
             </Step>
           ) : (
             <Step n={2} title="Turn on Developer mode">
-              <span className="text-[11.5px] leading-snug text-ink/50">It's a switch on that page, usually in a corner at the top.</span>
+              <span className="text-sm leading-snug text-ink/55">It's a switch on that page, usually in a corner at the top.</span>
             </Step>
           )}
           <Step
@@ -195,7 +182,7 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
               )
             }
           >
-            <span className="kbd block w-full truncate" title={path}>
+            <span className="kbd kbd-block" title={path}>
               {shortPath(path)}
             </span>
             <Button size="sm" variant="secondary" onClick={() => bridge.send({ type: "showExtensionFolder", firefox })}>
@@ -208,7 +195,7 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
             </Button>
           </Step>
           <Step n={4} title="Press Allow when it asks">
-            <span className="text-[11.5px] leading-snug text-ink/50">
+            <span className="text-sm leading-snug text-ink/55">
               A small window asks once to let the connector into pages, so it can pause tabs. After that, updates to Sound Board update
               the connector by themselves.
               {firefox && " Firefox forgets add-ons loaded this way when it closes, until the connector is on Firefox Add-ons."}
@@ -216,14 +203,11 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
           </Step>
         </ol>
 
-        <div
-          className={cn(
-            "mt-4 flex items-center gap-2.5 rounded-[10px] py-2 pl-3 pr-2",
-            connected ? "bg-live/[0.1] shadow-[inset_0_0_0_1px_rgb(var(--live)/0.25)]" : "bg-ink/[0.05] shadow-[inset_0_0_0_1px_rgb(var(--ink)/0.08)]",
-          )}
-        >
-          <span className="beacon" data-tone={connected ? "live" : "listen"} />
-          <span className="min-w-0 flex-1 text-[12px] leading-snug text-ink/80">
+        <div className="callout mt-4 flex items-center" data-tone={connected ? "live" : "quiet"}>
+          <span className="lead">
+            <span className="beacon" data-tone={connected ? "live" : "listen"} />
+          </span>
+          <span className="min-w-0 flex-1 text-sm leading-snug text-ink/80">
             {connected ? (
               <>
                 <span className="font-semibold text-ink">Connected to {browsers.map((b) => b.name).join(" and ")}.</span>{" "}
@@ -234,7 +218,7 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
             )}
           </span>
           {connected && (
-            <Button size="sm" onClick={onClose}>
+            <Button size="sm" className="ml-2" onClick={onClose}>
               Done
             </Button>
           )}

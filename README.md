@@ -96,11 +96,12 @@ permission the connector doesn't have yet. This works because the connector is l
 Board's own folder, so leave Developer mode on and don't move the folder.
 
 **Coming from 0.3 or older:** the old connector can't reload itself, so one last time press the reload
-arrow on its card on the extensions page, or restart the browser. The widget says *Reload the
-connector* until then.
+arrow on its card on the extensions page, or restart the browser. The widget says *Action needed:
+reload …'s connector* until then.
 
 **If you press Deny,** tabs still get their own slots, but they are muted instead of paused and a
-site's volume bar does nothing. The widget shows *Allow tabs in …*: press it to be asked again.
+site's volume bar does nothing. The widget shows *Needed once: allow tabs in …*: press it to be asked
+again.
 
 The connector only talks to the widget on this PC (127.0.0.1, ports 47731 to 47734). It uses its
 access only to fade, pause and play a page's own video and audio, and to set a site's volume. Tabs of
@@ -111,6 +112,32 @@ another way isn't covered.
 steps (fade, pause, play, mute, set a volume). Every decision is made by the app, so most app updates
 don't change the connector at all, and a connector that is a version behind keeps working as long as
 the protocol between them stays the same.
+
+## Design system
+
+The widget's look lives in one place: the tokens at the top of `ui/src/index.css` (colours, type
+sizes, corner radii, edges and shadows), which `ui/tailwind.config.js` hands to the components. Change
+a token there and every screen follows. The rules it keeps:
+
+- **One hue for every grey.** All neutrals share hue 225; amber (signal) and green (live) keep their
+  own hue in every shade. Shadows on a coloured surface are tinted with its colour.
+- **Few edges.** Text sits 16 px in, text that follows a light or a number 36 px in, and backgrounds
+  and hover highlights reach 8 px past the text they belong to.
+- **Words, not just colour, for urgency:** *Action needed:* when something stopped working, *Needed
+  once:* for a one-time step. While one shows, the footer's fade timing button keeps only its mark (the
+  ⋮ menu opens fade timing too).
+- **Every line fits.** Windows' *Text size* setting (Settings > Accessibility) zooms the whole page:
+  at 120% the 352 px window holds a 293 px page. So a line picks the longest wording that fits
+  (*Paused for Instagram reel*, else *Paused for Instagram*; `ui/src/components/Fit.tsx`), and badges
+  after a name step aside whole when the name needs the room. Only titles from a page, such as a
+  video's name, may end in "…". The preview shows that size with `?textscale=120`.
+- **Small text is never thin** (nothing under 12 px lighter than medium), **button text never wraps**,
+  **nothing scrolls sideways**, and **every control shows its focus ring** from the keyboard.
+- **Eased gradients**, never straight ramps; **slashed zeros** in paths and keys; opening quote marks
+  and bullets **hang outside** the text edge; things that fade together **fade as one group**.
+- **No animation under 24 frames a second.** The first time a sheet or the menu opens, the graphics
+  card has to prepare its blur and frosted glass, which stalled for up to 0.3 s. Sound Board does that
+  work unseen while it starts, behind a still *Starting…* line (`ui/src/components/Warmup.tsx`).
 
 ## Making it public: browser stores
 
@@ -171,6 +198,26 @@ again to use the new build; the next build deletes the old copy.
   while the page still saw its own volume; a Web Audio tab was muted instead; each came back as the tabs
   above stopped, the paused one fading back up; a tab someone pressed play on was left playing; and when
   the app quit, the connector played the paused tab again and left nothing muted.
+- 0.4.1 look, in a throwaway browser against the widget preview, on 13 screens (welcome, guide,
+  rack, menu, the connect and fade sheets, the chip, the footer's instructions), at text size 100% and
+  120%: no button text wraps, no small text is thin, nothing scrolls sideways, every stop shows a focus
+  ring, and nothing is cut off but a long video title at 120%; about a third fewer left edges on every
+  screen (the rack from 28 to 18). The first time the connect sheet, the fade sheet and the menu open,
+  the worst frame was 7 to 14 ms (no frame under 24 fps) in 4 of 4 fresh starts, where 0.4.0 stalled
+  for up to 0.3 s.
+- 0.4.1 in the real window (a watch-only copy, WebView2 158, text size 120%): it started behind
+  *Starting…* in 1.8 s; the first openings of the connect sheet, the fade sheet and the menu ran at 141
+  to 145 fps (worst frame 21 ms); shrinking to the chip took 158 ms in 10 steps and growing back on
+  hover 189 ms in 12, never more than 33 ms between steps (over 30 fps); the page itself kept 144 fps.
+- The 0.4.1 connector in a throwaway Firefox 162 against a sandbox copy of the app on a test port, with
+  the same 20 Hz pages (29 checks, all passed): it connected and opened its page asking for site
+  access, the app heard when access was given, the app asked it to reload itself and it came back as
+  0.4.1 with its access kept, and the tab checks above all passed (pause under a higher tab, Web Audio
+  muted instead, both back when the tabs above stop, a tab someone pressed play on left alone, all let
+  go when the app quits). Firefox's own permission question can't be answered by a test, so it was
+  granted through Firefox's add-on permissions instead. This test found that the Firefox copy of every
+  earlier version never reached the app: Firefox's default rules for an add-on's own pages turn its
+  local `ws://` link into `wss://`. The Firefox manifest now sets its own rules without that.
 - Windows' media controls, against a throwaway Brave playing silence: pause and play both went through,
   the page's own play and pause handlers ran, and a play sent while quitting still arrived.
 - The 0.3 connector in a throwaway Brave with silent pages, driven by a stand-in widget on a spare port:

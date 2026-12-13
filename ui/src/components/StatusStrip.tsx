@@ -1,14 +1,18 @@
 import { Power } from "lucide-react";
 import { shortLabel, type Display } from "@/lib/naming";
 import type { EngineState, Source } from "@/lib/types";
-import { listNames } from "@/lib/utils";
+import { cn, listNames } from "@/lib/utils";
+import { Fit } from "./Fit";
+import { Hang, opensWithQuote } from "./Hang";
 
 type Tone = "live" | "hold" | "idle" | "off" | "listen";
 
 interface Status {
   tone: Tone;
   title: string;
+  /** the line under the title, then shorter ways to say it for when it doesn't fit */
   detail: string;
+  shorter?: string[];
 }
 
 /** What Sound Board is doing to a source right now, as far as the rack is concerned. */
@@ -27,34 +31,47 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
   };
   const { sources } = state;
 
-  if (!state.enabled) return { tone: "off", title: "Sound Board is off", detail: "Nothing gets paused. Everything plays as it likes." };
-  if (sources.length === 0) return { tone: "listen", title: "Listening for sound", detail: "Anything that plays shows up below." };
+  if (!state.enabled) {
+    return { tone: "off", title: "Sound Board is off", detail: "Nothing gets paused. Everything plays as it likes.", shorter: ["Nothing gets paused."] };
+  }
+  if (sources.length === 0) {
+    return { tone: "listen", title: "Listening for sound", detail: "Anything that plays shows up below.", shorter: ["Sounds show up below."] };
+  }
 
   if (state.leader) {
     const paused = sources.filter((s) => s.ducked && holdOf(s) !== "muted" && holdOf(s) !== null).map((s) => name(s.key));
     const muted = sources.filter((s) => s.ducked && holdOf(s) === "muted").map((s) => name(s.key));
     if (paused.length === 0 && muted.length === 0) {
-      return { tone: "live", title: `${label(state.leader)} playing`, detail: "Anything below it waits its turn." };
+      return { tone: "live", title: `${label(state.leader)} playing`, detail: "Anything below it waits its turn.", shorter: ["Below it waits its turn."] };
     }
     const parts: string[] = [];
-    if (paused.length) parts.push(`${listNames(paused)} paused`);
-    if (muted.length) parts.push(`${listNames(muted)} muted`);
-    return { tone: "hold", title: `${label(state.leader)} playing`, detail: `${parts.join(", ")} until it stops` };
+    const counts: string[] = [];
+    if (paused.length) { parts.push(`${listNames(paused)} paused`); counts.push(`${paused.length} paused`); }
+    if (muted.length) { parts.push(`${listNames(muted)} muted`); counts.push(`${muted.length} muted`); }
+    const named = parts.join(", ");
+    return {
+      tone: "hold",
+      title: `${label(state.leader)} playing`,
+      detail: `${named} until it stops`,
+      shorter: paused.length + muted.length > 1 ? [named, `${counts.join(", ")} until it stops`, counts.join(", ")] : [named],
+    };
   }
 
   const returning = sources.filter((s) => !s.ducked && s.gain < 0.98);
   if (returning.length > 0) {
-    return { tone: "live", title: `${listNames(returning.map((s) => name(s.key)))} back on`, detail: "Fading back in where it left off." };
+    return { tone: "live", title: `${listNames(returning.map((s) => name(s.key)))} back on`, detail: "Fading back in where it left off.", shorter: ["Fading back in."] };
   }
 
   const playing = sources.filter((s) => s.playing && !s.ducked);
-  if (playing.length === 1) return { tone: "live", title: `${label(playing[0].key)} playing`, detail: "Nothing below it to pause." };
+  if (playing.length === 1) {
+    return { tone: "live", title: `${label(playing[0].key)} playing`, detail: "Nothing below it to pause.", shorter: ["Nothing below it."] };
+  }
   if (playing.length > 1) {
-    return { tone: "live", title: `${listNames(playing.map((s) => name(s.key)))} playing`, detail: "Bypassed sources play alongside." };
+    return { tone: "live", title: `${listNames(playing.map((s) => name(s.key)))} playing`, detail: "Bypassed sources play alongside.", shorter: ["Bypassed, so they play along."] };
   }
 
   const n = sources.length;
-  return { tone: "idle", title: "All quiet", detail: `${n} ${n === 1 ? "source" : "sources"} in the rack, waiting.` };
+  return { tone: "idle", title: "All quiet", detail: `${n} ${n === 1 ? "source" : "sources"} in the rack, waiting.`, shorter: [`${n} in the rack, waiting.`] };
 }
 
 interface Props {
@@ -71,10 +88,16 @@ export function StatusStrip({ state, displays, onPower }: Props) {
       <div className="dim-off flex min-w-0 flex-1 items-center gap-3" aria-live="polite">
         <span className="beacon" data-tone={st.tone} />
         <div className="min-w-0 flex-1">
-          <div key={st.title} className="truncate font-display text-[13.5px] font-semibold tracking-[-0.01em] text-ink/95 animate-in fade-in slide-in-from-bottom-0.5 duration-300">
-            {st.title}
+          <div
+            key={st.title}
+            className={cn(
+              "truncate font-display text-lg font-semibold tracking-[-0.01em] text-ink/95 animate-in fade-in slide-in-from-bottom-0.5 duration-300",
+              opensWithQuote(st.title) && "has-hang",
+            )}
+          >
+            <Hang text={st.title} />
           </div>
-          <div className="truncate text-[11.5px] text-ink/50">{st.detail}</div>
+          <Fit className="text-sm text-ink/55" options={[st.detail, ...(st.shorter ?? [])]} />
         </div>
       </div>
       <button

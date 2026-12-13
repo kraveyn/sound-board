@@ -10,6 +10,7 @@ import { Rack } from "@/components/Rack";
 import { ResizeEdges } from "@/components/ResizeEdges";
 import { StatusStrip, statusOf } from "@/components/StatusStrip";
 import { TitleBar, type MenuItem } from "@/components/TitleBar";
+import { Warmup } from "@/components/Warmup";
 import { Welcome } from "@/components/Welcome";
 import { bridge, isHost } from "@/lib/bridge";
 import { FADE_DEFAULTS } from "@/lib/fades";
@@ -21,11 +22,11 @@ const send = (msg: UiMessage) => bridge.send(msg);
 
 function EmptyRack({ guiding }: { guiding: boolean }) {
   return (
-    <div className="flex h-full min-h-[150px] flex-col items-start justify-center gap-4 rounded-[12px] border border-dashed border-ink/[0.12] px-5 py-6 animate-in fade-in duration-500">
+    <div className="flex h-full min-h-[150px] flex-col items-start justify-center gap-4 px-2 py-6 animate-in fade-in duration-500">
       <span className="empty-ring" aria-hidden="true" />
       <div>
-        <div className="font-display text-[14px] font-semibold text-ink/85">{guiding ? "Waiting for the first sound" : "Nothing is playing"}</div>
-        <p className="mt-1 max-w-[240px] text-[12px] leading-[1.45] text-ink/50">
+        <div className="font-display text-lg font-semibold text-ink/85">{guiding ? "Waiting for the first sound" : "Nothing is playing"}</div>
+        <p className="mt-1 max-w-[240px] text-sm leading-[1.45] text-ink/55">
           Start a song, a video or a call. It shows up here the moment it makes a sound.
         </p>
       </div>
@@ -39,6 +40,8 @@ export default function App() {
   const [step, setStep] = useState<"listen" | "arrange">("listen");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [fadesOpen, setFadesOpen] = useState(false);
+  const [warming, setWarming] = useState(true); // see Warmup
+  const warmed = useCallback(() => setWarming(false), []);
   // right after a drag, show the new order until the engine reports it back
   const [local, setLocal] = useState<{ keys: string[]; at: number } | null>(null);
 
@@ -108,6 +111,7 @@ export default function App() {
     return (
       <div className="shell shell-chip" data-backdrop={backdrop}>
         <Chip tone={tone} off={off} />
+        {warming && <Warmup env={env} menu={menu} onDone={warmed} />}
       </div>
     );
   }
@@ -119,8 +123,14 @@ export default function App() {
       data-view={view}
       data-off={off || undefined}
       data-sheet={sheetOpen || fadesOpen ? "" : undefined}
+      data-warming={warming || undefined}
       onPointerDownCapture={() => send({ type: "touch" })}
     >
+      {warming && <Warmup env={env} menu={menu} onDone={warmed} />}
+      <div className="starting" aria-hidden={!warming}>
+        <span className="beacon" /> Starting…
+      </div>
+      <div className="face">
       <TitleBar
         pinned={pinned}
         onPin={() => send({ type: "pin", value: !pinned })}
@@ -132,7 +142,7 @@ export default function App() {
       {/* everything a sheet can cover: it blurs itself while one is open (see .stage) */}
       <div className="stage">
       {!state ? (
-        <div className="flex flex-1 items-center gap-2 px-4 text-[12px] text-ink/40">
+        <div className="flex flex-1 items-center gap-3 px-4 text-sm text-ink/45">
           <span className="beacon" data-tone="listen" /> Starting…
         </div>
       ) : welcome ? (
@@ -196,6 +206,7 @@ export default function App() {
         onClose={closeFades}
       />
       <ResizeEdges />
+      </div>
     </div>
   );
 }

@@ -10,7 +10,7 @@ namespace SoundBoard
 {
     internal static class AppInfo
     {
-        public const string Version = "0.4.0";
+        public const string Version = "0.4.1";
     }
 
     internal static class Json

@@ -3,6 +3,9 @@ import { CSS } from "@dnd-kit/utilities";
 import { ArrowUpRight, GripVertical, Pause, Shield, ShieldCheck, VolumeX } from "lucide-react";
 import type { Display } from "@/lib/naming";
 import type { Source } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Fit } from "./Fit";
+import { Hang, opensWithQuote } from "./Hang";
 import { Meter } from "./Meter";
 import { SourceIcon, type Tone } from "./SourceIcon";
 import { holdOf } from "./StatusStrip";
@@ -15,6 +18,8 @@ interface Props {
   tone: Tone;
   history: number[];
   duckedByLabel?: string;
+  /** just the name of what it waits for ("Instagram"), when "Instagram reel" doesn't fit */
+  duckedByName?: string;
   onBypass: (value: boolean) => void;
   onFocus: () => void;
   onVolume: (value: number) => void;
@@ -26,7 +31,7 @@ const keepOut = {
   onKeyDown: (e: React.KeyboardEvent) => e.stopPropagation(),
 };
 
-export function RackUnit({ source, display, index, tone, history, duckedByLabel, onBypass, onFocus, onVolume }: Props) {
+export function RackUnit({ source, display, index, tone, history, duckedByLabel, duckedByName, onBypass, onFocus, onVolume }: Props) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: source.key });
 
   const hold = holdOf(source);
@@ -40,29 +45,31 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
   };
 
   const above = duckedByLabel ?? "the one above";
+  const aboveShort = duckedByName ?? above;
   let detail: React.ReactNode;
   let detailTitle: string | undefined;
   if (hold === "paused") {
     detail = (
       <span className="flex min-w-0 items-center gap-1 text-duck">
         <Pause className="size-3 flex-none fill-current" />
-        <span className="truncate">Paused, plays again after {above}</span>
+        <Fit options={[`Paused for ${above}`, `Paused for ${aboveShort}`]} />
       </span>
     );
+    detailTitle = `Paused while ${above} plays. It plays again, fading back in, when that stops.`;
   } else if (hold === "muted") {
     detail = (
       <span className="flex min-w-0 items-center gap-1 text-duck">
         <VolumeX className="size-3 flex-none" />
-        <span className="truncate">Muted while {above} plays</span>
+        <Fit options={[`Muted for ${above}`, `Muted for ${aboveShort}`]} />
       </span>
     );
     detailTitle = "This one can't be paused, so it is muted instead, and comes back when the one above stops.";
   } else if (hold === "fading") {
-    detail = <span className="text-duck">Pausing for {above}…</span>;
+    detail = <Fit className="text-duck" options={[`Pausing for ${above}…`, `Pausing for ${aboveShort}…`]} />;
   } else if (source.ducked) {
-    detail = <span className="text-duck/90">Waits while {above} plays</span>;
+    detail = <Fit className="text-duck/90" options={[`Waits while ${above} plays`, `Waits for ${aboveShort}`]} />;
   } else if (display.detail) {
-    detail = display.detail;
+    detail = <Hang text={display.detail} />;
   } else if (source.type === "app" && source.browser) {
     detail = "All its tabs count as one";
   } else if (display.where) {
@@ -93,7 +100,8 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
       aria-label={label}
     >
       <div className="flex min-w-0 items-center gap-[10px]">
-        <span className="rank" aria-hidden="true">
+        {/* the number sits on the edge and the tile on the text column: 16 + 14 - 4 + 10 = 36 */}
+        <span className="rank -mr-1" aria-hidden="true">
           <span className="num">{String(index + 1).padStart(2, "0")}</span>
           <GripVertical className="grip size-3.5" />
         </span>
@@ -101,14 +109,19 @@ export function RackUnit({ source, display, index, tone, history, duckedByLabel,
         <SourceIcon display={display} tone={tone} />
 
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="name truncate">{display.name}</span>
-            {display.kind && <span className="kind">{display.kind}</span>}
-            {display.extraTabs > 0 && <span className="flex-none text-[11px] font-semibold text-ink/40">+{display.extraTabs}</span>}
-            {source.isNew && <span className="pill pill-new">New</span>}
-            {source.exempt && <span className="pill pill-bypass">Bypass</span>}
+          <div className="flex min-w-0 items-center">
+            {/* the name comes first; badges that don't fit beside it step aside whole */}
+            <span className={cn("name max-w-full flex-none truncate", opensWithQuote(display.name) && "has-hang")}>
+              <Hang text={display.name} />
+            </span>
+            <span className="tags">
+              {display.kind && <span className="kind">{display.kind}</span>}
+              {display.extraTabs > 0 && <span className="flex-none text-xs font-semibold text-ink/45">+{display.extraTabs}</span>}
+              {source.isNew && <span className="pill pill-new">New</span>}
+              {source.exempt && <span className="pill pill-bypass">Bypass</span>}
+            </span>
           </div>
-          <div className="detail mt-0.5 truncate" title={detailTitle}>
+          <div className={cn("detail mt-0.5 truncate", opensWithQuote(display.detail) && !source.ducked && !hold && "has-hang")} title={detailTitle}>
             {detail}
           </div>
         </div>

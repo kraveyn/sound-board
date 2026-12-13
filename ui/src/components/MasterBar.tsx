@@ -23,9 +23,9 @@ export function MasterBar({ master, onVolume, onMute }: Props) {
   const muted = master?.muted ?? false;
   const pct = Math.round(volume * 100);
   return (
-    <div className="master flex flex-none items-center gap-2.5 px-4 pb-3" data-muted={muted || undefined}>
+    <div className="master flex flex-none items-center gap-1 px-4 pb-3" data-muted={muted || undefined}>
       <button
-        className="icon-btn -ml-1.5 flex-none"
+        className="icon-btn -mx-1.5 flex-none"
         disabled={!available}
         aria-pressed={muted}
         aria-label={muted ? "Unmute all sound" : "Mute all sound"}

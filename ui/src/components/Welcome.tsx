@@ -12,43 +12,41 @@ function Bars() {
   );
 }
 
-/** Step 1: what this does, shown as a tiny rack acting it out. */
+/** Step 1: what this does, shown as a tiny rack acting it out. Its rows hang out like the real rack's. */
 export function Welcome({ onStart }: { onStart: () => void }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-5 pt-1">
-      <div className="card p-2.5 animate-in fade-in slide-in-from-bottom-2 duration-500" aria-hidden="true">
-        <div className="mb-2 px-1">
-          <span className="eyebrow">Your rack</span>
-        </div>
-        <div className="flex flex-col gap-1.5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-4 pb-4 pt-1">
+      <div className="animate-in fade-in slide-in-from-bottom-2 duration-500" aria-hidden="true">
+        <div className="eyebrow mb-2">Your rack</div>
+        <div className="-mx-2 flex flex-col gap-1.5">
           <div className="demo-row demo-top">
-            <span className="w-4 text-center text-[10px] font-semibold tabular-nums text-ink/35">01</span>
+            <span className="demo-num">01</span>
             <span className="demo-tile">
               <Clapperboard className="size-3.5" />
             </span>
-            <span className="text-[12.5px] font-semibold">Instagram</span>
+            <span className="text-md font-semibold">Instagram</span>
             <span className="kind">Reel</span>
             <Bars />
           </div>
           <div className="demo-row">
-            <span className="w-4 text-center text-[10px] font-semibold tabular-nums text-ink/35">02</span>
+            <span className="demo-num">02</span>
             <span className="demo-tile">
               <Play className="size-3.5" />
             </span>
-            <span className="text-[12.5px] font-semibold text-ink/80">YouTube</span>
-            <span className="ml-auto text-[11px] text-ink/35">quiet</span>
+            <span className="text-md font-semibold text-ink/80">YouTube</span>
+            <span className="ml-auto text-xs font-medium text-ink/40">quiet</span>
           </div>
           <div className="demo-row demo-music">
-            <span className="w-4 text-center text-[10px] font-semibold tabular-nums text-ink/35">03</span>
+            <span className="demo-num">03</span>
             <span className="demo-tile text-live">
               <Music2 className="size-3.5" />
             </span>
-            <span className="text-[12.5px] font-semibold">Spotify</span>
+            <span className="text-md font-semibold">Spotify</span>
             <span className="ml-auto grid justify-items-end">
               <span className="[grid-area:1/1]">
                 <Bars />
               </span>
-              <span className="demo-faded flex items-center gap-1 self-center text-[11px] text-duck [grid-area:1/1]">
+              <span className="demo-faded flex items-center gap-1 self-center text-xs font-medium text-duck [grid-area:1/1]">
                 <Pause className="size-3 fill-current" />
                 paused
               </span>
@@ -57,12 +55,12 @@ export function Welcome({ onStart }: { onStart: () => void }) {
         </div>
       </div>
 
-      <h1 className="mt-6 font-display text-[27px] font-semibold leading-[1.06] tracking-[-0.025em] text-ink animate-in fade-in slide-in-from-bottom-2 duration-500">
+      <h1 className="mt-6 font-display text-2xl font-semibold leading-[1.06] tracking-[-0.025em] text-ink animate-in fade-in slide-in-from-bottom-2 duration-500">
         One sound
         <br />
         at a time.
       </h1>
-      <p className="mt-3 text-[13px] leading-[1.5] text-ink/60 animate-in fade-in duration-700">
+      <p className="mt-3 text-base leading-[1.5] text-ink/65 animate-in fade-in duration-700">
         Everything that makes sound lines up in a rack. When something starts playing, what's below it pauses, then picks up
         where it left off once it stops.
       </p>
@@ -72,7 +70,7 @@ export function Welcome({ onStart }: { onStart: () => void }) {
           Start listening
           <ArrowRight />
         </Button>
-        <span className="text-[11.5px] leading-[1.35] text-ink/45">
+        <span className="text-sm leading-[1.35] text-ink/50">
           Lives in your tray,
           <br />
           runs on this PC.

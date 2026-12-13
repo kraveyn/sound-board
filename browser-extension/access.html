@@ -5,10 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sound Board Connector</title>
   <style>
+    /* Sound Board's own design system (see ui/src/index.css): every grey shares one hue, every fade is eased,
+       shadows are tinted, nothing under 12px is thin, the focus ring is never taken away. */
     :root {
-      --ink: 240 242 246;
-      --signal: 255 181 71;
-      --live: 110 231 168;
+      --hue: 225;
+      --ink: var(--hue) 25% 95.3%;
+      --bg: var(--hue) 12% 8.5%;
+      --shade: var(--hue) 40% 2.5%;
+      --on-ink: var(--hue) 11% 9%;
+      --signal: 36 100% 64%;
+      --live: 149 72% 67%;
       color-scheme: dark;
     }
     * { box-sizing: border-box; }
@@ -17,62 +23,94 @@
       display: grid;
       place-items: center;
       padding: 28px;
+      overflow-x: hidden;
       background:
-        radial-gradient(120% 70% at 0% 0%, rgb(var(--signal) / 0.16), transparent 60%),
-        radial-gradient(90% 60% at 100% 100%, rgb(var(--live) / 0.08), transparent 60%),
-        rgb(20 21 25);
-      color: rgb(var(--ink));
+        radial-gradient(120% 70% at 0% 0%,
+          hsl(var(--signal) / 0.16) 0%, hsl(var(--signal) / 0.1531) 7.5%, hsl(var(--signal) / 0.135) 15%,
+          hsl(var(--signal) / 0.1094) 22.5%, hsl(var(--signal) / 0.08) 30%, hsl(var(--signal) / 0.0506) 37.5%,
+          hsl(var(--signal) / 0.025) 45%, hsl(var(--signal) / 0.0069) 52.5%, hsl(var(--signal) / 0) 60%),
+        radial-gradient(90% 60% at 100% 100%,
+          hsl(var(--live) / 0.08) 0%, hsl(var(--live) / 0.0766) 7.5%, hsl(var(--live) / 0.0675) 15%,
+          hsl(var(--live) / 0.0547) 22.5%, hsl(var(--live) / 0.04) 30%, hsl(var(--live) / 0.0253) 37.5%,
+          hsl(var(--live) / 0.0125) 45%, hsl(var(--live) / 0.0034) 52.5%, hsl(var(--live) / 0) 60%),
+        hsl(var(--bg));
+      color: hsl(var(--ink));
       font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     }
+    :focus-visible { outline: 2px solid hsl(var(--signal) / 0.85); outline-offset: 2px; }
     main {
       width: 100%;
       max-width: 400px;
       padding: 26px 24px 22px;
       border-radius: 16px;
-      background: rgb(var(--ink) / 0.045);
-      box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.08), 0 24px 60px rgb(0 0 0 / 0.35);
+      background: hsl(var(--ink) / 0.045);
+      box-shadow: inset 0 0 0 1px hsl(var(--ink) / 0.08), 0 24px 60px hsl(var(--shade) / 0.45);
     }
     .head { display: flex; align-items: center; gap: 12px; }
     .head img { width: 40px; height: 40px; border-radius: 10px; }
-    .head small { display: block; color: rgb(var(--ink) / 0.5); font-size: 12px; }
+    .head small { display: block; color: hsl(var(--ink) / 0.55); font-size: 12px; }
+    .eyebrow {
+      display: block;
+      margin: 20px 0 -12px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: hsl(var(--signal));
+    }
     h1 {
       margin: 18px 0 8px;
       font: 600 21px/1.25 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
       letter-spacing: -0.015em;
     }
-    p { margin: 0 0 10px; color: rgb(var(--ink) / 0.72); }
+    p { margin: 0 0 10px; color: hsl(var(--ink) / 0.72); }
+    /* the words line up with the paragraph above; the bullets hang outside them */
     ul { margin: 4px 0 14px; padding: 0; list-style: none; }
-    li { display: flex; gap: 10px; padding: 5px 0; color: rgb(var(--ink) / 0.82); }
-    li::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: 8px; border-radius: 50%; background: rgb(var(--signal)); box-shadow: 0 0 8px rgb(var(--signal) / 0.7); }
-    .note { font-size: 12.5px; color: rgb(var(--ink) / 0.5); }
+    li { position: relative; padding: 5px 0; color: hsl(var(--ink) / 0.82); }
+    li::before {
+      content: "";
+      position: absolute;
+      left: -13px;
+      top: 13px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: hsl(var(--signal));
+      box-shadow: 0 0 8px hsl(var(--signal) / 0.7);
+    }
+    .note { font-size: 12.5px; color: hsl(var(--ink) / 0.55); }
     button {
       width: 100%;
       height: 40px;
       margin-top: 8px;
       border: 0;
       border-radius: 10px;
-      background: rgb(var(--ink));
-      color: rgb(20 21 25);
+      background: hsl(var(--ink));
+      color: hsl(var(--on-ink));
       font-family: inherit;
       font-size: 14px;
       font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       cursor: pointer;
     }
-    button:hover { background: #fff; }
-    button:focus-visible { outline: 2px solid rgb(var(--signal) / 0.8); outline-offset: 2px; }
-    button.quiet { background: rgb(var(--ink) / 0.08); color: rgb(var(--ink) / 0.85); }
+    button:hover { background: hsl(var(--hue) 30% 99%); }
+    button.quiet { background: hsl(var(--ink) / 0.08); color: hsl(var(--ink) / 0.85); }
+    button.quiet:hover { background: hsl(var(--ink) / 0.13); }
     .state { display: none; }
     body[data-state="ask"] .ask,
     body[data-state="done"] .done,
     body[data-state="denied"] .denied { display: block; }
+    /* the badge's light sits on the text edge; its tint reaches past it */
     .badge {
       display: inline-flex; align-items: center; gap: 8px;
-      margin: 4px 0 12px; padding: 6px 10px; border-radius: 999px;
+      margin: 4px 0 12px -10px; padding: 6px 10px; border-radius: 999px;
       font-size: 12.5px; font-weight: 600;
     }
     .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
-    .done .badge { color: rgb(var(--live)); background: rgb(var(--live) / 0.1); }
-    .denied .badge { color: rgb(var(--signal)); background: rgb(var(--signal) / 0.1); }
+    .done .badge { color: hsl(var(--live)); background: hsl(var(--live) / 0.1); }
+    .denied .badge { color: hsl(var(--signal)); background: hsl(var(--signal) / 0.1); }
   </style>
 </head>
 <body data-state="ask">
@@ -83,6 +121,7 @@
     </div>
 
     <section class="state ask">
+      <span class="eyebrow">Needed once</span>
       <h1>Let Sound Board pause single tabs</h1>
       <p>Sound Board already sees which tabs make sound. To do more than mute them, it needs to reach the page itself:</p>
       <ul>
