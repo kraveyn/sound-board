@@ -15,13 +15,14 @@ namespace SoundBoard
     /// <summary>
     /// SoundBoard.exe carries the rest of the app inside it (the WebView2 files, the page and both connector folders).
     /// Started on its own, as when it has just been downloaded, it installs itself for this Windows user, adds a Start menu
-    /// shortcut and an Apps &amp; features entry, and starts the installed copy. A newer exe started later updates that copy
-    /// in place, so a browser that loaded the connector from its folder keeps it and the connector reloads itself.
+    /// shortcut and an Apps &amp; features entry, and starts the installed copy. Once a copy that checks its own updates
+    /// (0.7.1 or later) is installed, a downloaded exe no longer replaces it: it opens that copy, whose Check for updates
+    /// installs only releases signed with Sound Board's key (UpdateVerifier). A copy older than that is still replaced the
+    /// old way, once. Files are updated in place, so a browser that loaded the connector from its folder keeps it.
     /// Nothing here may touch WebView2: next to a downloaded exe there are no WebView2 files to load.
     /// </summary>
     internal static class Setup
     {
-        private const string PayloadName = "SoundBoard.payload.zip";
         private const string ExeName = "SoundBoard.exe";
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -32,6 +33,14 @@ namespace SoundBoard
         /// </summary>
         private static readonly string TestDir = Environment.GetEnvironmentVariable("SOUNDBOARD_INSTALL_DIR");
         private static bool Test { get { return !string.IsNullOrEmpty(TestDir); } }
+        public static bool IsTestInstall { get { return Test; } }
+
+        /// <summary>True when this exe runs from the install folder (the copy that updates itself).</summary>
+        public static bool RunningInstalled()
+        {
+            return string.Equals(Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\'),
+                Path.GetFullPath(InstallDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
         private static string AppKeyName { get { return Test ? "SoundBoard.Test" : "SoundBoard"; } }
         private static string ShortcutName { get { return Test ? "Sound Board (test).lnk" : "Sound Board.lnk"; } }
 
@@ -49,12 +58,7 @@ namespace SoundBoard
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             if (File.Exists(Path.Combine(baseDir, "ui", "index.html"))) return false;
-            using (var payload = OpenPayload()) return payload != null;
-        }
-
-        private static Stream OpenPayload()
-        {
-            return Assembly.GetExecutingAssembly().GetManifestResourceStream(PayloadName);
+            using (var payload = Payload.Open()) return payload != null;
         }
 
         public static int Install(string[] args, string suffix)
@@ -66,15 +70,26 @@ namespace SoundBoard
             {
                 byte[] exe = File.ReadAllBytes(self);
                 bool current = File.Exists(target) && SameBytes(target, exe);
+                if (!current && File.Exists(target) && VerifiesItsUpdates(target))
+                {
+                    // The installed copy only takes signed updates: open it instead (its Check for updates does the rest).
+                    if (Environment.GetEnvironmentVariable("SOUNDBOARD_INSTALL_ONLY") == "1") return 0;
+                    try { Native.AllowSetForegroundWindow(-1); } catch { }
+                    var open = new ProcessStartInfo(target, "--from-download") { WorkingDirectory = dir, UseShellExecute = false };
+                    using (Process.Start(open)) { }
+                    return 0;
+                }
                 if (!current)
                 {
                     // An older copy that is running keeps its files open: ask it to quit, the way its tray menu would.
                     StopRunningCopy(target, suffix);
                     Directory.CreateDirectory(dir);
-                    RemoveSetAside(dir);
+                    AppFiles.RemoveSetAside(dir);
                     WriteFile(target, exe);
                 }
-                Extract(dir);
+                // the other files: written, but nothing is deleted from here; the installed copy clears out anything
+                // unknown itself when it starts (AppFiles: deleting happens only from inside the install folder)
+                AppFiles.Sync(dir, false);
                 if (!Test || Environment.GetEnvironmentVariable("SOUNDBOARD_INSTALL_REGISTER") == "1") Register(dir, target);
             }
             catch (Exception ex)
@@ -90,6 +105,46 @@ namespace SoundBoard
             var start = new ProcessStartInfo(target, JoinArgs(args)) { WorkingDirectory = dir, UseShellExecute = false };
             using (Process.Start(start)) { }
             return 0;
+        }
+
+        /// <summary>
+        /// Whether the installed exe is 0.7.1 or later, which checks the signature of its updates itself. Read from its version
+        /// info, only to choose between opening it and the one-time replacement of an older copy; when it can't be read, the
+        /// answer is yes, so an installed copy is never replaced on a guess.
+        /// </summary>
+        private static bool VerifiesItsUpdates(string exe)
+        {
+            try
+            {
+                var v = FileVersionInfo.GetVersionInfo(exe);
+                if (v.FileMajorPart != 0) return v.FileMajorPart > 0;
+                if (v.FileMinorPart != 7) return v.FileMinorPart > 7;
+                return v.FileBuildPart >= 1;
+            }
+            catch { return true; }
+        }
+
+        /// <summary>An exe set aside by an update is still in the install folder.</summary>
+        public static bool UpdateLeftOver()
+        {
+            try { return Directory.GetFiles(Path.GetFullPath(InstallDir), ExeName + ".old-*").Length > 0; }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// The first start of the installed copy after an update put a new exe in place (its files were already brought
+        /// up to date by AppFiles.Sync): refreshes the Apps &amp; features entry.
+        /// </summary>
+        public static void AfterUpdate()
+        {
+            if (!RunningInstalled()) return;
+            string dir = Path.GetFullPath(InstallDir).TrimEnd('\\');
+            try
+            {
+                if (!Test || Environment.GetEnvironmentVariable("SOUNDBOARD_INSTALL_REGISTER") == "1") Register(dir, Path.Combine(dir, ExeName));
+                Log.Write("updated to " + AppInfo.Version);
+            }
+            catch (Exception ex) { Log.Write("after the update: " + ex.Message); }
         }
 
         /// <summary>Apps &amp; features runs this. Quits the installed copy, then removes it with its settings.</summary>
@@ -114,16 +169,19 @@ namespace SoundBoard
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey + AppKeyName, false); } catch { }
 
             // This exe can't delete its own folder while it runs: a hidden command line does it once this has quit
-            // (and once WebView2 has let go of the settings folder).
+            // (and once WebView2 has let go of the settings folder). cmd.exe and ping.exe go by their full System32
+            // paths, and cmd runs in System32: started by bare name, either would be looked for in the current folder
+            // first, where anyone could leave a cmd.exe or ping.exe.
             {
                 string quoted = "\"" + dir + "\"";
-                var rd = new ProcessStartInfo("cmd.exe",
-                    "/d /s /c \"for /l %i in (1,1,20) do @if exist " + quoted + " (rd /s /q " + quoted + " 2>nul & ping -n 2 127.0.0.1 >nul)\"")
+                string ping = "\"" + DllSearch.System32Exe("PING.EXE") + "\"";
+                var rd = new ProcessStartInfo(DllSearch.System32Exe("cmd.exe"),
+                    "/d /s /c \"for /l %i in (1,1,20) do @if exist " + quoted + " (rd /s /q " + quoted + " 2>nul & " + ping + " -n 2 127.0.0.1 >nul)\"")
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false,
                     WindowStyle = ProcessWindowStyle.Hidden,
-                    WorkingDirectory = Path.GetTempPath(),
+                    WorkingDirectory = Environment.SystemDirectory,
                 };
                 try { using (Process.Start(rd)) { } } catch { }
             }
@@ -132,72 +190,14 @@ namespace SoundBoard
 
         // ------------------------------------------------------------------------------------------
 
-        /// <summary>Writes every file the exe carries, skipping the ones that are already the same.</summary>
-        private static void Extract(string dir)
-        {
-            string root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
-            var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using (var payload = OpenPayload())
-            using (var zip = new ZipArchive(payload, ZipArchiveMode.Read))
-            {
-                foreach (var entry in zip.Entries)
-                {
-                    if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) continue;
-                    string path = Path.GetFullPath(Path.Combine(root, entry.FullName.Replace('/', '\\')));
-                    if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
-                    wanted.Add(path);
-                    byte[] bytes;
-                    using (var s = entry.Open())
-                    using (var m = new MemoryStream())
-                    {
-                        s.CopyTo(m);
-                        bytes = m.ToArray();
-                    }
-                    if (File.Exists(path) && SameBytes(path, bytes)) continue;
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    WriteFile(path, bytes);
-                }
-            }
-            // The connector folders and the page hold only this version's files: a file an older version had is removed.
-            foreach (string folder in new[] { "ui", "browser-extension", "browser-extension-firefox" })
-            {
-                string full = Path.Combine(root, folder);
-                if (!Directory.Exists(full)) continue;
-                foreach (string file in Directory.GetFiles(full, "*", SearchOption.AllDirectories))
-                    if (!wanted.Contains(Path.GetFullPath(file))) try { File.Delete(file); } catch { }
-            }
-        }
-
         /// <summary>
-        /// A file a running program has open can't be overwritten, but Windows lets it be renamed: move it aside and
-        /// write the new one. The next install removes what was set aside.
+        /// Writes the file anew and moves it into place, so a link left where it goes is replaced, never written through.
+        /// A file a running program has open can't be overwritten, but Windows lets it be renamed: it is set aside, and
+        /// the next start of the installed copy removes it.
         /// </summary>
         private static void WriteFile(string path, byte[] bytes)
         {
-            try
-            {
-                File.WriteAllBytes(path, bytes);
-            }
-            catch (IOException)
-            {
-                File.Move(path, path + ".old-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
-                File.WriteAllBytes(path, bytes);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                File.Move(path, path + ".old-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
-                File.WriteAllBytes(path, bytes);
-            }
-        }
-
-        private static void RemoveSetAside(string dir)
-        {
-            try
-            {
-                foreach (string file in Directory.GetFiles(dir, "*.old-*", SearchOption.AllDirectories))
-                    try { File.Delete(file); } catch { }
-            }
-            catch { }
+            if (!AppFiles.Replace(path, bytes)) throw new IOException("couldn't write " + Path.GetFileName(path));
         }
 
         private static bool SameBytes(string path, byte[] bytes)

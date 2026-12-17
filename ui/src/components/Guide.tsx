@@ -1,4 +1,5 @@
 import { Check, Puzzle } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { Display } from "@/lib/naming";
 import type { Source } from "@/lib/types";
@@ -84,15 +85,43 @@ export function Guide({ step, count, connected, onNext, onBack, onDone, onConnec
   );
 }
 
+/** Grows open and folds shut (the rack below slides with it, instead of jumping), keeping its last words while it folds. */
+export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  const [mounted, setMounted] = useState(open);
+  const [grown, setGrown] = useState(false);
+  const kept = useRef<ReactNode>(children);
+  if (open) kept.current = children;
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      let r = requestAnimationFrame(() => (r = requestAnimationFrame(() => setGrown(true))));
+      return () => cancelAnimationFrame(r);
+    }
+    setGrown(false);
+    const t = window.setTimeout(() => setMounted(false), 320);
+    return () => window.clearTimeout(t);
+  }, [open]);
+  if (!mounted && !open) return null;
+  return (
+    // folding shut: out of reach of the keyboard and the pointer (React 18 has no inert prop yet, so it goes on as is)
+    <div className="fold" data-open={open && grown} {...(open ? {} : { inert: "" })}>
+      <div className="fold-inner">{open ? children : kept.current}</div>
+    </div>
+  );
+}
+
 /** After setup: a new deck landed in the rack; say where, and let the user move it. */
 export function NewNote({ sources, displays, onAck }: { sources: Source[]; displays: Map<string, Display>; onAck: () => void }) {
   const fresh = sources.filter((s) => s.isNew);
-  if (fresh.length === 0) return null;
+  return <Fold open={fresh.length > 0}>{fresh.length > 0 && <NewNoteBody fresh={fresh} displays={displays} onAck={onAck} />}</Fold>;
+}
+
+function NewNoteBody({ fresh, displays, onAck }: { fresh: Source[]; displays: Map<string, Display>; onAck: () => void }) {
   const first = fresh[0];
   const name = displays.get(first.key)?.name ?? first.name;
   const where = first.music ? "at the bottom" : "at the top";
   return (
-    <div className="mb-3 flex-none px-4 animate-in fade-in slide-in-from-top-1 duration-300">
+    <div className="px-4 pb-3">
       <div className="callout flex items-center gap-2.5" data-tone="signal">
         <span className="min-w-0 flex-1 text-sm leading-[1.35] text-ink/75">
           <span className="font-semibold text-ink">

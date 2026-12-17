@@ -3,7 +3,7 @@
 import type { Source, Tab } from "./types";
 
 export type Kind = "Reel" | "Short" | "Video" | "Story" | "Live" | "Call" | "Music" | "Show" | "Podcast" | "Voice";
-export type Family = "music" | "video" | "social" | "call" | "chat" | "game" | "web" | "app";
+export type Family = "music" | "video" | "social" | "call" | "chat" | "game" | "web" | "app" | "studio";
 
 interface SiteInfo {
   name: string;
@@ -89,7 +89,12 @@ const APPS: Record<string, { family: Family; kind?: Kind; brand?: string }> = {
   "telegram.exe": { family: "chat", brand: "#26A5E4" },
   "steam.exe": { family: "game", brand: "#66C0F4" },
   "steamwebhelper.exe": { family: "game", brand: "#66C0F4" },
+  "fl64.exe": { family: "studio", brand: "#F7931E" },
+  "fl.exe": { family: "studio", brand: "#F7931E" },
 };
+
+/** Music studios (DAWs and standalone instruments): their exe names vary with the edition, so they are matched by pattern. */
+const STUDIO_EXE = /^(ableton live[\w .-]*|reaper(_x64)?|cubase\d*|nuendo\d*|studio ?one[\w .-]*|bitwig[\w .-]*|reason[\w .-]*|omnisphere|pro ?tools[\w .-]*|samplitude[\w .-]*|ardour[\w .-]*|lmms|cakewalk|sonar|mixcraft[\w .-]*|maschine[\w .-]*|waveform[\w .-]*|garageband)\.exe$/;
 
 /** The most specific SITES entry for a host: "in.linkedin.com" -> "linkedin.com". */
 function lookupSite(host?: string | null): SiteInfo | undefined {
@@ -221,7 +226,7 @@ export function describe(s: Source): Display {
   }
   const exe = (s.exe ?? "").toLowerCase();
   const app = APPS[exe];
-  const family: Family = s.browser ? "web" : app?.family ?? (s.music ? "music" : "app");
+  const family: Family = s.browser ? "web" : app?.family ?? (STUDIO_EXE.test(exe) ? "studio" : s.music ? "music" : "app");
   return {
     name: s.name,
     kind: app?.kind ?? (s.music ? "Music" : undefined),

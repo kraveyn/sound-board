@@ -1,8 +1,10 @@
 import { useEffect, type RefObject } from "react";
 import { bridge } from "./bridge";
 
-/** The bar is the widget's own title: its mark and name, this much room on each side, as tall as the title bar. */
+/** The bar is the widget's own title: its mark and name, this much room before them, as tall as the title bar; and
+ * this much after them, where its ⊗ (hide to the tray) sits in the top-right corner (see .bar-close). */
 export const BAR_PAD = 16;
+export const BAR_END = 28;
 export const BAR_HEIGHT = 40;
 
 let sent = "";
@@ -19,7 +21,7 @@ export function useBarSize(title: RefObject<HTMLElement>) {
     let scale: MediaQueryList | null = null;
     const measure = () => {
       const dpr = window.devicePixelRatio || 1;
-      const width = Math.ceil((el.getBoundingClientRect().width + 2 * BAR_PAD) * dpr);
+      const width = Math.ceil((el.getBoundingClientRect().width + BAR_PAD + BAR_END) * dpr);
       const height = Math.round(BAR_HEIGHT * dpr);
       const key = `${width}x${height}`;
       if (key !== sent && width > 0) {

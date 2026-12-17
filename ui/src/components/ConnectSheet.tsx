@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, FolderOpen, ShieldCheck, X } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderOpen, Link2, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { bridge } from "@/lib/bridge";
@@ -46,11 +46,16 @@ interface Props {
   open: boolean;
   env: HostEnv | null;
   browsers: BrowserLink[];
+  /** how many browsers are paired */
+  paired?: number;
+  /** the last step: a code to paste into the connector (opens Pair browser), and the list of paired browsers */
+  onPair?: () => void;
+  onPaired?: () => void;
   onClose: () => void;
 }
 
 /** How to add the browser connector, so each tab becomes its own source. */
-export function ConnectSheet({ open, env, browsers, onClose }: Props) {
+export function ConnectSheet({ open, env, browsers, paired = 0, onPair, onPaired, onClose }: Props) {
   const installed = env?.installedBrowsers?.length ? env.installedBrowsers : FALLBACK;
   const [pick, setPick] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -201,6 +206,23 @@ export function ConnectSheet({ open, env, browsers, onClose }: Props) {
               {firefox && " Firefox forgets add-ons loaded this way when it closes, until the connector is on Firefox Add-ons."}
             </span>
           </Step>
+          {onPair && (
+            <Step n={5} title="Pair it with a code">
+              <span className="basis-full text-sm leading-snug text-ink/55">
+                Sound Board shows a code for one minute. Click the Sound Board Connector button in the browser and paste it. Only paired
+                browsers can reach Sound Board.
+              </span>
+              <Button size="sm" variant="secondary" onClick={onPair}>
+                <Link2 />
+                Pair browser
+              </Button>
+              {paired > 0 && onPaired && (
+                <Button size="sm" variant="ghost" onClick={onPaired}>
+                  Paired browsers ({paired})
+                </Button>
+              )}
+            </Step>
+          )}
         </ol>
 
         <div className="callout mt-4 flex items-center" data-tone={connected ? "live" : "quiet"}>

@@ -24,9 +24,11 @@ namespace SoundBoard
         private const int WM_GETMINMAXINFO = 0x0024, WM_NCCALCSIZE = 0x0083, WM_NCACTIVATE = 0x0086, WM_NCLBUTTONDOWN = 0x00A1, WM_DPICHANGED = 0x02E0;
         private const int HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
         private const int LogicalWidth = 352, DefaultLogicalHeight = 560, MinLogicalHeight = 420, MaxLogicalHeight = 980;
-        private const int BarLogicalWidth = 132, BarLogicalHeight = 40; // the bar until the page measures its own title
+        private const int BarLogicalWidth = 144, BarLogicalHeight = 40; // the bar until the page measures its own title (and its ⊗)
         private const int AnimateMs = 190, LeaveCollapseMs = 450, FadeFirstMs = 140, PageFirstMs = 34;
         private const string UiHost = "ui.soundboard.example", IconHost = "icons.soundboard.example";
+        internal const string QuietBrowserArgs = "--disable-background-networking --disable-component-update --disable-domain-reliability"
+            + " --no-pings --no-proxy-server --host-resolver-rules=\"MAP * ~NOTFOUND\"";
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
         private readonly Settings _settings;
@@ -37,6 +39,8 @@ namespace SoundBoard
         // started as the bar: the page is held at the widget's full size while it warms up, so the warm-up is drawn
         // whole (in a page the bar's size, most of it would be cut off and never prepared); the bar clips it
         private bool _warmHold, _warmed;
+        // hidden to the tray (the bar's ⊗): the window stays off the screen, from the start too, until the tray opens it
+        private bool _stayHidden;
         private NotifyIcon _tray;
         private MenuItem _miEnabled, _miStartup;
         private string _pendingState;
@@ -70,6 +74,13 @@ namespace SoundBoard
             _engine = engine;
             _paths = paths;
             _startAsBar = startAsBar;
+            // hidden to the tray when it last ran: starting with Windows keeps it there; the person starting it shows it
+            _stayHidden = settings.Hidden && startAsBar;
+            if (settings.Hidden && !startAsBar)
+            {
+                lock (settings.Sync) settings.Hidden = false;
+                engine.MarkSettingsDirty();
+            }
 
             Text = "Sound Board";
             ShowInTaskbar = false;
@@ -121,6 +132,17 @@ namespace SoundBoard
             base.OnHandleCreated(e);
             ApplyChrome();
             PlaceWindow();
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            // hidden to the tray when it last ran: the window (and with it the page) only comes when the tray opens it
+            if (_stayHidden && value)
+            {
+                if (!IsHandleCreated) CreateHandle();
+                value = false;
+            }
+            base.SetVisibleCore(value);
         }
 
         protected override void OnShown(EventArgs e)
@@ -585,15 +607,64 @@ namespace SoundBoard
         }
 
         // ------------------------------------------------------------------------------------------
-        // Opening and quitting. It never hides: closing it (Alt+F4, the title's button) folds it up into its bar.
+        // Opening and quitting. Closing it (Alt+F4, the title's button) folds it up into its bar; only the bar's ⊗ (or
+        // the menu's Hide) takes it off the screen, to the tray.
         // ------------------------------------------------------------------------------------------
         /// <summary>The tray icon, or starting Sound Board again while it runs: open the widget and give it the focus.</summary>
         public void ShowWidget()
         {
+            if (_stayHidden || _settings.Hidden)
+            {
+                _stayHidden = false;
+                lock (_settings.Sync) _settings.Hidden = false;
+                _engine.MarkSettingsDirty();
+            }
+            if (!_webStarted && _collapsed)
+            {
+                // hidden since it started: there is no page yet to grow out of the bar, so it opens whole
+                _collapsed = false;
+                _engine.UiCollapsed = false;
+                ApplySizeLimits(Scale());
+                SetRect(FullRect(Scale()));
+            }
             if (!Visible) Show();
             if (_collapsed) Expand(false, true);
             else Activate();
             _engine.RequestPush();
+        }
+
+        /// <summary>The bar's ⊗ (or the menu's Hide): off the screen, folded into its bar, still working. The tray icon
+        /// brings it back, and it stays hidden through a restart until then.</summary>
+        private void HideToTray()
+        {
+            StopAnimation();
+            ++_foldGen;
+            _warmHold = false;
+            if (!_collapsed)
+            {
+                _collapsed = true;
+                _hoverOpen = false;
+                _outsideSince = -1;
+                _engine.UiCollapsed = true;
+                ClearSizeLimits();
+                SetRect(BarRect());
+            }
+            FitPage();
+            SendView(true);
+            bool first;
+            lock (_settings.Sync)
+            {
+                _settings.Hidden = true;
+                first = !_settings.TrayHintShown;
+                _settings.TrayHintShown = true;
+            }
+            _engine.MarkSettingsDirty();
+            Hide();
+            if (first && _tray != null)
+            {
+                try { _tray.ShowBalloonTip(4000, "Sound Board is still on", "It keeps working from here. Click its icon to open it again.", ToolTipIcon.None); }
+                catch { }
+            }
         }
 
         public void Quit()
@@ -690,9 +761,23 @@ namespace SoundBoard
             _webStarted = true;
             try
             {
+                // before anything touches WebView2: its loader DLL, checked and loaded by full path (Hardening.cs)
+                WebViewLoader.Load(_paths.BaseDir);
+                // and WebView2 is told to use that copy: otherwise it first looks for (and would load) a
+                // runtimes\win-x64\native\WebView2Loader.dll inside the app folder
+                CoreWebView2Environment.SetLoaderDllFolderPath(_paths.BaseDir);
+                // the page comes only from the app's own ui\ folder, never through a link to somewhere else
+                if (!AppFiles.IsPlainFolder(_paths.UiDir)) throw new InvalidOperationException(_paths.UiDir + " is missing or is a link to another folder.");
                 _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Transparent, BackColor = Color.Black };
                 Controls.Add(_web);
-                var env = await CoreWebView2Environment.CreateAsync(null, _paths.WebViewDataDir, null);
+                // WebView2 quiet: the widget's pages are local, so no background requests, pings, proxy look-up or name
+                // look-ups. Sandbox test copies may add arguments (a debugging port) through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
+                string browserArgs = QuietBrowserArgs;
+                // (read once at start: the variable itself is cleared so it can't replace these arguments)
+                string extra = Program.SandboxBrowserArgs;
+                if (!string.IsNullOrEmpty(extra)) browserArgs += " " + extra;
+                Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", null);
+                var env = await CoreWebView2Environment.CreateAsync(null, _paths.WebViewDataDir, new CoreWebView2EnvironmentOptions(browserArgs));
                 await _web.EnsureCoreWebView2Async(env);
                 var core = _web.CoreWebView2;
                 bool dev = Environment.GetEnvironmentVariable("SOUNDBOARD_DEVTOOLS") == "1";
@@ -707,6 +792,7 @@ namespace SoundBoard
                 st.IsPasswordAutosaveEnabled = false;
                 st.IsGeneralAutofillEnabled = false;
                 st.AreHostObjectsAllowed = false;
+                st.IsReputationCheckingRequired = false;            // SmartScreen: nothing to check on local pages
                 core.SetVirtualHostNameToFolderMapping(UiHost, _paths.UiDir, CoreWebView2HostResourceAccessKind.Allow);
                 core.SetVirtualHostNameToFolderMapping(IconHost, _paths.IconsDir, CoreWebView2HostResourceAccessKind.Allow);
                 core.WebMessageReceived += OnWebMessage;
@@ -825,6 +911,19 @@ namespace SoundBoard
                 case "quit":
                     Quit();
                     break;
+                case "hide":
+                    HideToTray();
+                    break;
+                case "nudgePointer":
+                    {
+                        // the scroll wheel moved a deck: the pointer rides along with it, a few pixels each frame
+                        int dy = (int)Json.Num(msg, "dy");
+                        if (dy == 0 || Math.Abs(dy) > 400 || !Visible) break;
+                        Point p = Cursor.Position;
+                        Rectangle b = Bounds;
+                        Cursor.Position = new Point(p.X, Math.Max(b.Top, Math.Min(b.Bottom - 1, p.Y + dy)));
+                        break;
+                    }
                 case "pin":
                     // pinned = kept open: it no longer shrinks to its chip when another app is clicked
                     lock (_settings.Sync) _settings.Pinned = Json.Bool(msg, "value");
@@ -836,7 +935,8 @@ namespace SoundBoard
                     break;
                 case "showExtensionFolder":
                     string folder = Json.Bool(msg, "firefox") ? _paths.FirefoxExtensionDir : _paths.ExtensionDir;
-                    try { Process.Start("explorer.exe", "\"" + folder + "\""); } catch (Exception ex) { Log.Write("explorer: " + ex.Message); }
+                    try { Process.Start(new ProcessStartInfo(DllSearch.ExplorerExe(), "\"" + folder + "\"") { UseShellExecute = false }); }
+                    catch (Exception ex) { Log.Write("explorer: " + ex.Message); }
                     break;
                 case "copy":
                     try { Clipboard.SetText(Json.Str(msg, "text") ?? ""); } catch { }
@@ -907,11 +1007,14 @@ namespace SoundBoard
             catch (Exception ex) { Log.Write("open extensions page: " + ex.Message); }
         }
 
+        /// <summary>
+        /// Links open in the person's browser only for the few addresses the widget really links to (Sound Board's own
+        /// GitHub pages). Anything else a page could try to open is ignored.
+        /// </summary>
         private static void OpenExternal(string url)
         {
-            if (string.IsNullOrEmpty(url)) return;
-            if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return;
-            try { Process.Start(url); } catch { }
+            if (!ExternalLinks.Allowed(url)) return;
+            try { Process.Start(new ProcessStartInfo(new Uri(url).AbsoluteUri) { UseShellExecute = true }); } catch { }
         }
     }
 }

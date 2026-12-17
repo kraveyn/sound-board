@@ -1,8 +1,9 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowUpRight, GripVertical, Pause, Play, SkipBack, SkipForward, VolumeX } from "lucide-react";
+import { ArrowUpRight, GripVertical, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Display } from "@/lib/naming";
+import { outputWords, tipWords } from "@/lib/output";
 import type { Source, TransportAction } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Fit } from "./Fit";
@@ -23,10 +24,14 @@ interface Props {
   duckedByName?: string;
   /** the shortest way to name it, by its number in the rack ("deck 01"), for when nothing else fits */
   duckedByNumber?: string;
+  /** the deck it waits for is a music app that has the speakers to itself: it waits while that one is in use, not while it plays */
+  duckedByHolds?: boolean;
   /** a spotlight is on: this deck is in it, or waits in the shade */
   spot?: "on" | "off";
   /** the spotlight's colour, for a deck in it */
   accent?: string;
+  /** being moved with the scroll wheel: it looks picked up, as when dragged */
+  lifted?: boolean;
   /** a tap on the deck: into the spotlight, or out again */
   onTap: () => void;
   /** a right click, or the keyboard's menu key: the deck's menu, at that point */
@@ -43,20 +48,20 @@ const keepOut = {
 };
 
 export function RackUnit(props: Props) {
-  const { source, display, index, tone, history, duckedByLabel, duckedByName, duckedByNumber, spot, accent } = props;
+  const { source, display, index, tone, history, duckedByLabel, duckedByName, duckedByNumber, duckedByHolds, spot, accent, lifted } = props;
   const { onTap, onMenu, onTransport, onFocus, onVolume } = props;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: source.key });
 
   const hold = holdOf(source);
   const held = hold === "paused" || hold === "muted";
   // the row dims in step with the fade, and stays dim while it is paused or muted (a deck in the spotlight never is)
-  const fading = spot !== "on" && (source.ducked || source.gain < 0.999);
+  const fading = spot !== "on" && (source.ducked || (source.gain < 0.999 && !source.dipped));
   const style = {
     transform: CSS.Translate.toString(transform),
     transition: [transition, "opacity 240ms ease", "scale 280ms cubic-bezier(.2,.8,.2,1)", "background-color 200ms ease", "box-shadow 200ms ease", "--accent 320ms ease"]
       .filter(Boolean)
       .join(", "),
-    "--fade": isDragging ? 1 : held && spot !== "on" ? 0.55 : fading ? 0.55 + 0.45 * source.gain : 1,
+    "--fade": isDragging || lifted ? 1 : held && spot !== "on" ? 0.55 : fading ? 0.55 + 0.45 * source.gain : 1,
     ...(accent ? { "--accent": accent } : {}),
   } as React.CSSProperties;
 
@@ -80,6 +85,11 @@ export function RackUnit(props: Props) {
   const aboveShort = duckedByName ?? above;
   // each wording from the longest to the shortest; Fit shows the first that fits
   const say = (f: (who: string) => string) => [f(above), f(aboveShort), ...(duckedByNumber ? [f(duckedByNumber)] : [])];
+  // a music app that uses the speakers its own way (FL Studio on ASIO4ALL, a player in exclusive mode)
+  const out = source.output ?? null;
+  const unmetered = !!out && !out.metered; // Windows can't see what it plays: no meter, no volume bar
+  const words = out ? outputWords(out, display.name, source.playing) : null;
+  const tip = out ? tipWords(out.tip) : null;
   let detail: React.ReactNode;
   let detailTitle: string | undefined;
   if (hold === "paused") {
@@ -89,7 +99,11 @@ export function RackUnit(props: Props) {
         <Fit options={say((w) => `Paused for ${w}`)} />
       </span>
     );
-    detailTitle = `Paused while ${above} plays. It plays again, fading back in, when that stops.`;
+    detailTitle = duckedByHolds
+      ? `Paused while ${above} has the speakers. It plays again when you leave ${above}'s window.`
+      : out
+        ? `Paused while ${above} plays, so the speakers are free for it. It plays again when you go back to its window.`
+        : `Paused while ${above} plays. It plays again, fading back in, when that stops.`;
   } else if (hold === "muted") {
     detail = (
       <span className="flex min-w-0 items-center gap-1 text-duck">
@@ -97,11 +111,16 @@ export function RackUnit(props: Props) {
         <Fit options={say((w) => `Muted for ${w}`)} />
       </span>
     );
-    detailTitle = "This one can't be paused, so it is muted instead, and comes back when the deck above stops.";
+    detailTitle = duckedByHolds
+      ? `This one can't be paused, so it is muted while ${above} has the speakers, and comes back when you leave ${above}'s window.`
+      : "This one can't be paused, so it is muted instead, and comes back when the deck above stops.";
   } else if (hold === "fading") {
     detail = <Fit className="text-duck" options={say((w) => `Pausing for ${w}…`)} />;
   } else if (source.ducked) {
     detail = <Fit className="text-duck/90" options={[`Waits while ${above} plays`, ...say((w) => `Waits for ${w}`).slice(1)]} />;
+  } else if (words) {
+    detail = <Fit options={words.lines} />;
+    detailTitle = words.title;
   } else if (display.detail) {
     detail = <Hang text={display.detail} />;
   } else if (source.type === "app" && source.browser) {
@@ -112,7 +131,18 @@ export function RackUnit(props: Props) {
     detail = source.playing ? "Playing" : "Quiet for now";
   }
 
-  const status = hold === "paused" ? ", paused" : hold === "muted" ? ", muted" : source.playing ? ", playing" : "";
+  const status =
+    hold === "paused"
+      ? ", paused"
+      : hold === "muted"
+        ? ", muted"
+        : out?.holding
+          ? out.front
+            ? ", has the speakers"
+            : ", has the speakers in the background"
+          : source.playing
+            ? ", playing"
+            : "";
   const label = `Deck ${index + 1}: ${display.name}${display.kind ? `, ${display.kind}` : ""}${status}${spot === "on" ? ", in the spotlight" : ""}`;
 
   // a tap anywhere on the deck but its buttons and its volume bar
@@ -156,6 +186,7 @@ export function RackUnit(props: Props) {
       data-key={source.key}
       data-tone={tone}
       data-dragging={isDragging}
+      data-lifted={lifted || undefined}
       data-spot={spot}
       data-transport={transport || undefined}
       className="unit animate-in fade-in slide-in-from-top-1 duration-300"
@@ -187,9 +218,14 @@ export function RackUnit(props: Props) {
               {display.extraTabs > 0 && <span className="flex-none text-xs font-semibold text-ink/45">+{display.extraTabs}</span>}
               {source.isNew && <span className="pill pill-new">New</span>}
               {source.exempt && <span className="pill pill-bypass">Bypass</span>}
+              {source.shortSounds && !source.exempt && (
+                <span className="pill pill-bypass" title="Only short sounds, like chess moves or pings: what plays below gets quieter while one sounds, and is never paused for it. Right-click to change.">
+                  Short sounds
+                </span>
+              )}
             </span>
           </div>
-          <div className={cn("detail mt-0.5 truncate", opensWithQuote(display.detail) && !source.ducked && !hold && "has-hang")} title={detailTitle}>
+          <div className={cn("detail mt-0.5 truncate", opensWithQuote(display.detail) && !source.ducked && !hold && !out && "has-hang")} title={detailTitle}>
             {detail}
           </div>
           {/* the player's own buttons, over the end of the name line while the deck is hovered */}
@@ -214,12 +250,15 @@ export function RackUnit(props: Props) {
           )}
         </div>
 
-        <div className="relative flex h-9 w-[52px] flex-none items-center justify-end">
+        {/* no meter where Windows can't see the sound: the slot is just wide enough for the jump button, and the name gets the rest */}
+        <div className={cn("relative flex h-9 flex-none items-center justify-end", unmetered ? "w-6" : "w-[52px]")}>
           <span className="meter-slot flex items-center transition-opacity duration-150">
             {hold === "paused" ? (
               <Pause className="size-4 fill-current text-duck/70" />
             ) : hold === "muted" ? (
               <VolumeX className="size-4 text-duck/70" />
+            ) : unmetered ? (
+              out?.holding && <Volume2 className="holding size-4" data-front={out.front} />
             ) : (
               <Meter values={history} tone={tone} />
             )}
@@ -232,16 +271,25 @@ export function RackUnit(props: Props) {
         </div>
       </div>
 
-      <VolumeSlider
-        value={volume}
-        onChange={onVolume}
-        label={volumeName}
-        title={volumeTitle}
-        disabled={!canLevel}
-        size="sm"
-        readout
-        className="unit-vol"
-      />
+      {/* a music app can't be turned down (Windows can't see its sound): no volume bar */}
+      {!unmetered && (
+        <VolumeSlider
+          value={volume}
+          onChange={onVolume}
+          label={volumeName}
+          title={volumeTitle}
+          disabled={!canLevel}
+          size="sm"
+          readout
+          className="unit-vol"
+        />
+      )}
+      {/* the one thing left to do, in words first, on the name's column */}
+      {tip && (
+        <p className="unit-tip" title={tip.title}>
+          <span className="tip-lead">{tip.lead}</span> {tip.text}
+        </p>
+      )}
     </div>
   );
 }

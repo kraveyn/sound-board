@@ -1,3 +1,4 @@
+import { Link2 } from "lucide-react";
 import { bridge } from "@/lib/bridge";
 import { Fit } from "./Fit";
 import { seconds, shortSeconds } from "@/lib/fades";
@@ -34,11 +35,15 @@ interface Props {
   browsers: BrowserLink[];
   fadeOutMs: number;
   fadeInMs: number;
+  /** how many browsers are paired, and whether one that isn't is knocking right now */
+  paired?: number;
+  knocking?: boolean;
   onConnect: () => void;
   onFades: () => void;
+  onPaired?: () => void;
 }
 
-export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Props) {
+export function Footer({ browsers, fadeOutMs, fadeInMs, paired = 0, knocking = false, onConnect, onFades, onPaired }: Props) {
   const moved = withStatus(browsers, "moved");
   const reload = withStatus(browsers, "reload");
   const access = withStatus(browsers, "access");
@@ -90,8 +95,8 @@ export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Pr
         <Fit
           options={
             browsers.length === 1
-              ? [`Each ${browsers[0].name} tab gets its own deck`, `Tabs split in ${browsers[0].name}`]
-              : [`Tabs split in ${names(browsers)}`, `Tabs split in ${browsers.length} browsers`]
+              ? [`Each ${browsers[0].name} tab gets its own deck`, `Tabs split in ${browsers[0].name}`, `Split in ${browsers[0].name}`]
+              : [`Tabs split in ${names(browsers)}`, `Tabs split in ${browsers.length} browsers`, `Split in ${browsers.length} browsers`]
           }
         />
       </button>
@@ -114,15 +119,33 @@ export function Footer({ browsers, fadeOutMs, fadeInMs, onConnect, onFades }: Pr
   return (
     <footer className="flex h-9 flex-none items-center gap-2 border-t border-ink/[0.06] px-4 text-xs font-medium text-ink/50">
       {left}
-      <button
-        onClick={onFades}
-        className="-mr-2 ml-auto flex flex-none items-center gap-1.5 rounded-sm px-2 py-1 tabular-nums transition-colors hover:bg-ink/[0.07] hover:text-ink/85"
-        title={`Fade timing: out ${seconds(fadeOutMs)}, in ${seconds(fadeInMs)}`}
-        aria-label={`Fade timing: out ${seconds(fadeOutMs)}, in ${seconds(fadeInMs)}`}
-      >
-        <FadeGlyph />
-        {!actionNeeded && `${shortSeconds(fadeOutMs)} · ${shortSeconds(fadeInMs)}`}
-      </button>
+      <div className="-mr-2 ml-auto flex flex-none items-center">
+        {/* the paired browsers: like a step that's needed, this gives the row back when the words need all of it */}
+        {onPaired && !actionNeeded && (
+          <button
+            onClick={onPaired}
+            className="relative flex flex-none items-center gap-1.5 rounded-sm px-2 py-1 tabular-nums transition-colors hover:bg-ink/[0.07] hover:text-ink/85"
+            title={knocking ? "A browser's connector needs pairing" : `Paired browsers: ${paired}`}
+            aria-label={knocking ? `Paired browsers: ${paired}. A browser's connector needs pairing.` : `Paired browsers: ${paired}`}
+            aria-haspopup="dialog"
+          >
+            <span className="relative flex flex-none">
+              <Link2 className="size-3.5 flex-none" strokeWidth={2} />
+              {knocking && <span className="lamp absolute -right-1 -top-1 border border-[hsl(var(--rim))]" data-tone="signal" aria-hidden="true" />}
+            </span>
+            {paired > 0 && paired}
+          </button>
+        )}
+        <button
+          onClick={onFades}
+          className="flex flex-none items-center gap-1.5 rounded-sm px-2 py-1 tabular-nums transition-colors hover:bg-ink/[0.07] hover:text-ink/85"
+          title={`Fade timing: out ${seconds(fadeOutMs)}, in ${seconds(fadeInMs)}`}
+          aria-label={`Fade timing: out ${seconds(fadeOutMs)}, in ${seconds(fadeInMs)}`}
+        >
+          <FadeGlyph />
+          {!actionNeeded && `${shortSeconds(fadeOutMs)} · ${shortSeconds(fadeInMs)}`}
+        </button>
+      </div>
     </footer>
   );
 }

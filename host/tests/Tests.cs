@@ -4,7 +4,7 @@ using System.Linq;
 using SoundBoard;
 
 // Tiny console test runner (no test framework needed): build.ps1 compiles this with Planner.cs and runs it.
-internal static class Tests
+internal static partial class Tests
 {
     private static int _failed, _passed;
 
@@ -233,9 +233,334 @@ internal static class Tests
         Check(Placement.KeepOn(new System.Drawing.Point(500, 500), bar, work) == new System.Drawing.Point(500, 500), "placement: a bar on screen stays put");
     }
 
+    // ---- short sounds: a chess move or a ping, against a song or a video ----
+    private static BurstEvent Feed(Bursts b, ref double t, double onMs, double offMs, bool unsure = false)
+    {
+        var last = BurstEvent.None;
+        for (double end = t + onMs; t < end; t += 50) { var e = b.Update(t, true, unsure); if (e != BurstEvent.None) last = e; }
+        for (double end = t + offMs; t < end; t += 50) { var e = b.Update(t, false, unsure); if (e != BurstEvent.None) last = e; }
+        return last;
+    }
+
+    private static void ShortSoundTests()
+    {
+        var b = new Bursts();
+        double t = 0;
+        Check(Feed(b, ref t, 200, 3000) == BurstEvent.Blip && b.Blips == 1, "short: a 0.2 s sound with quiet after it is a short one");
+        Check(b.JustBlipped(t) && b.Young(t), "short: right after one, the next sound plays along");
+        Check(Feed(b, ref t, 300, 2500) == BurstEvent.Blip && b.Blips == 2, "short: a second one makes two in a row");
+        Feed(b, ref t, 150, 300);
+        Feed(b, ref t, 150, 1000);
+        Check(b.Blips == 3, "short: two sounds 0.3 s apart are one burst");
+
+        b = new Bursts(); t = 0;
+        Check(Feed(b, ref t, 5000, 0) == BurstEvent.Long && b.Blips == 0, "short: a 5 s sound is a long one, said at 4 s");
+        Check(!b.Young(t), "short: a long sound never plays along");
+        Check(Feed(b, ref t, 0, 1000) == BurstEvent.None && b.Blips == 0, "short: the end of a long sound is not a short one");
+
+        b = new Bursts(); t = 0;
+        Feed(b, ref t, 200, 2000);
+        Feed(b, ref t, 2500, 2000);
+        Check(b.Blips == 0, "short: a 2.5 s sound (neither) starts the count again");
+
+        b = new Bursts(); t = 0;
+        Check(Feed(b, ref t, 200, 2000, unsure: true) == BurstEvent.None && b.Blips == 0, "short: a sound made while held says nothing");
+        Check(Feed(b, ref t, 6000, 0, unsure: true) == BurstEvent.None, "short: nor does a long one that can't be told apart");
+
+        b = new Bursts(); t = 0;
+        Feed(b, ref t, 200, 2000);
+        t += Bursts.CountMs + 1000;
+        Feed(b, ref t, 200, 2000);
+        Check(b.Blips == 1, "short: two short sounds a long time apart don't add up");
+        Check(!b.JustBlipped(t + Bursts.SoonMs), "short: a minute on, the next sound waits to be told again");
+    }
+
+    // ---- dips: short sounds turn what is below down part of the way, never pause it ----
+    private static PlanItem Short(string key, bool sounding) { return new PlanItem { Key = key, Active = sounding, Short = true }; }
+
+    private static void DipTests()
+    {
+        var r = DuckPlanner.Plan(new List<PlanItem> { Short("chess", true), Item("spotify", true) }, true);
+        Check(!r.Duck["spotify"] && r.DippedBy.ContainsKey("spotify") && r.DippedBy["spotify"] == "chess" && r.Leader == null, "dip: a chess move dips the music below it, and pauses nothing");
+        r = DuckPlanner.Plan(new List<PlanItem> { Short("chess", false), Item("spotify", true) }, true);
+        Check(!r.Duck["spotify"] && r.DippedBy.Count == 0, "dip: between moves the music is left alone");
+        r = DuckPlanner.Plan(new List<PlanItem> { Short("chess", true), Item("reel", true), Item("spotify", true) }, true);
+        Check(r.DippedBy.ContainsKey("reel") && r.Duck["spotify"] && r.DuckedBy["spotify"] == "reel" && !r.DippedBy.ContainsKey("spotify"), "dip: a reel below the move dips, and still pauses the music below it");
+        r = DuckPlanner.Plan(new List<PlanItem> { Item("reel", true), Short("chess", true), Item("spotify", true) }, true);
+        Check(r.Duck["chess"] && r.Duck["spotify"] && r.DippedBy.Count == 0, "dip: a move under a playing reel waits like any deck");
+        r = DuckPlanner.Plan(new List<PlanItem> { Short("chess", true), Item("discord", true, exempt: true), Short("ping", true), Item("spotify", true) }, true);
+        Check(!r.DippedBy.ContainsKey("discord") && !r.DippedBy.ContainsKey("ping") && r.DippedBy["spotify"] == "chess", "dip: Bypass and other short-sound decks are not dipped; the highest move leads");
+        r = DuckPlanner.Plan(new List<PlanItem> { Short("chess", true), Item("spotify", true) }, false);
+        Check(r.DippedBy.Count == 0, "dip: nothing dips while Sound Board is off");
+
+        double g = 1;
+        int ticks = 0;
+        while (g > Dip.Gain && ticks < 100) { g = Fade.Step(g, Dip.Gain, 7, Dip.DownMs, Dip.UpMs); ticks++; }
+        Check(g == Dip.Gain && ticks * 7 <= 80, "dip: down to the dip in under 80 ms");
+        ticks = 0;
+        while (g < 1 && ticks < 1000) { g = Fade.Step(g, 1, 7, Dip.DownMs, Dip.UpMs); ticks++; }
+        Check(ticks * 7 <= 330, "dip: back up in about a third of a second");
+
+        // a tab, through a connector that can dip
+        var h = new TabHold();
+        var v = new TabView { Dip = true, CanDip = true, CanPage = true, Audible = true, Now = 0, FadeOutMs = 300, FadeInMs = 1000 };
+        var s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "dip" && Convert.ToDouble(s.Steps[0][1]) == Dip.Gain && Convert.ToDouble(s.Steps[0][2]) == Dip.DownMs, "dip: a tab is turned down inside its page, part of the way");
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, TabKnown = true, Audible = true }, 0);
+        Check(h.Dipped && h.Mode == TabMode.None && TabHoldLogic.Next(h, v) == null, "dip: and stays there, still playing, while the move sounds");
+        v.Dip = false; v.Now = 400;
+        s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "release" && Convert.ToDouble(s.Steps[0][1]) == Dip.UpMs, "dip: back up after the move");
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true, TabKnown = true, Audible = true }, 400);
+        Check(!h.Dipped && TabHoldLogic.Next(h, v) == null, "dip: and left alone after that");
+
+        h = new TabHold();
+        v = new TabView { Dip = true, CanDip = true, CanPage = true, Audible = true, Now = 0, FadeOutMs = 300, FadeInMs = 1000 };
+        TabHoldLogic.Next(h, v);
+        TabHoldLogic.Answer(h, new TabAnswer { Reached = true }, 0);
+        v.Dip = false; v.Duck = true; v.Now = 300;
+        s = TabHoldLogic.Next(h, v);
+        Check(Op(s) == "hold" && !h.Dipped, "dip: a dipped tab that must wait is held from where it is");
+
+        h = new TabHold();
+        v = new TabView { Dip = true, CanDip = false, CanPage = true, Audible = true, Now = 0 };
+        Check(TabHoldLogic.Next(h, v) == null && !h.Dipped, "dip: an older connector can't dip: the tab plays on as it is");
+        v.CanDip = true; v.Muted = true;
+        Check(TabHoldLogic.Next(h, v) == null, "dip: a muted tab is left alone");
+    }
+
+    // ---- rack templates ----
+    private static void RackTests()
+    {
+        Check(Racks.KindOf(null, "instagram.com", "https://www.instagram.com/reels/abc/", false) == "reel", "rack: an Instagram reel");
+        Check(Racks.KindOf(null, "youtube.com", "https://www.youtube.com/shorts/abc", false) == "reel", "rack: a YouTube short goes with reels");
+        Check(Racks.KindOf(null, "youtube.com", "https://www.youtube.com/watch?v=1", false) == "video", "rack: a YouTube video");
+        Check(Racks.KindOf(null, "music.youtube.com", "https://music.youtube.com/watch?v=1", true) == "music", "rack: YouTube Music is music");
+        Check(Racks.KindOf(null, "open.spotify.com", "https://open.spotify.com/episode/x", true) == "show", "rack: a podcast episode is a show");
+        Check(Racks.KindOf(null, "netflix.com", "https://www.netflix.com/watch/1", false) == "show", "rack: Netflix is a show");
+        Check(Racks.KindOf(null, "meet.google.com", "https://meet.google.com/abc", false) == "call", "rack: Meet is a call");
+        Check(Racks.KindOf(null, "chess.com", "https://www.chess.com/game/1", false) == "other", "rack: anything else");
+        Check(Racks.KindOf("Discord.exe", null, null, false) == "call" && Racks.KindOf("spotify.exe", null, null, true) == "music" && Racks.KindOf("vlc.exe", null, null, false) == "video", "rack: apps by their exe");
+
+        var own = Racks.Complete(new[] { "music", "video", "bogus", "video" });
+        Check(own.Count == Racks.Kinds.Length && own.IndexOf("music") < own.IndexOf("video") && !own.Contains("bogus") && own.Distinct().Count() == own.Count, "rack: an own order keeps its order and gets every kind once");
+        Check(Racks.OrderOf(Racks.Newest, null) == null && Racks.OrderOf(Racks.VideosFirst, null)[1] == "video", "rack: the ready orders");
+
+        var kind = new Dictionary<string, string> { { "spotify", "music" }, { "yt", "video" }, { "reel", "reel" }, { "chess", "short" }, { "meet", "call" } };
+        Func<string, string> of = k => kind.ContainsKey(k) ? kind[k] : "other";
+        var order = new List<string> { "spotify", "gone", "chess", "yt", "reel", "meet" };
+        var here = new HashSet<string> { "spotify", "chess", "yt", "reel", "meet" };
+        var sorted = Racks.Sort(order, here, of, Racks.OrderOf(Racks.ReelsFirst, null));
+        Check(string.Join(",", sorted) == "meet,gone,reel,yt,chess,spotify", "rack: reels first sorts the decks here; one not here keeps its slot");
+        sorted = Racks.Sort(order, here, of, Racks.OrderOf(Racks.VideosFirst, null));
+        Check(string.Join(",", sorted) == "meet,gone,yt,reel,chess,spotify", "rack: videos first");
+
+        var rack = new List<string> { "meet", "reel", "yt", "spotify", "chess" };
+        Func<string, bool> isHere = k => k != "chess";
+        kind["yt2"] = "video";
+        Check(Racks.InsertIndex(rack, isHere, of, Racks.OrderOf(Racks.ReelsFirst, null), "video") == 2, "rack: a new video goes on top of the videos");
+        Check(Racks.InsertIndex(rack, isHere, of, Racks.OrderOf(Racks.ReelsFirst, null), "short") == 3, "rack: short sounds go just above the music, so their moves dip it");
+        Check(Racks.InsertIndex(rack, isHere, of, Racks.OrderOf(Racks.ReelsFirst, null), "music") == 3, "rack: new music goes on top of the music");
+        Check(Racks.InsertIndex(rack, isHere, of, Racks.OrderOf(Racks.ReelsFirst, null), "call") == 0, "rack: a call goes on top");
+    }
+
+    // ---- pairing a browser connector (Pairing.cs; the same steps are in browser-extension/pairing.js) ----
+    private static byte[] Seq(int n, int start) { var b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte)(start + i); return b; }
+    private static byte[] Fill(int n, int value) { var b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte)value; return b; }
+    private static string Repeat(string s, int n) { return string.Concat(Enumerable.Repeat(s, n)); }
+
+    private static bool ContainsBytes(byte[] hay, byte[] needle)
+    {
+        for (int i = 0; i + needle.Length <= hay.Length; i++)
+        {
+            int j = 0;
+            while (j < needle.Length && hay[i + j] == needle[j]) j++;
+            if (j == needle.Length) return true;
+        }
+        return false;
+    }
+
+    private static void PairingTests()
+    {
+        // HKDF-SHA256 against RFC 5869, appendix A, cases 1 to 3
+        Check(PairCrypto.Hex(PairCrypto.Hkdf(Fill(22, 0x0b), Seq(13, 0), Seq(10, 0xf0), 42))
+              == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "pairing: HKDF matches RFC 5869 case 1");
+        Check(PairCrypto.Hex(PairCrypto.Hkdf(Seq(80, 0), Seq(80, 0x60), Seq(80, 0xb0), 82))
+              == "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87", "pairing: HKDF matches RFC 5869 case 2");
+        Check(PairCrypto.Hex(PairCrypto.Hkdf(Fill(22, 0x0b), new byte[0], new byte[0], 42))
+              == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8", "pairing: HKDF matches RFC 5869 case 3");
+
+        // the same proofs and key as the connector's own code (computed with browser-extension/pairing.js in Node)
+        var code = Seq(16, 0);
+        string id = "00112233445566778899aabbccddeeff", nS = Repeat("a1", 32), nC = Repeat("b2", 32);
+        Check(PairCode.Format(code) == "000G4-0R40M-30E20-9185G-R38E1W", "pairing: the code is written as the connector reads it");
+        Check(PairCrypto.MacText(PairCrypto.AuthC2S, 47731, id, nS, nC) == "AUTH-C2S|47731|" + id + "|" + nS + "|" + nC, "pairing: proof text is label|port|clientId|nonceS|nonceC");
+        Check(PairCrypto.Hex(PairCrypto.Mac(code, PairCrypto.PairS2C, 47731, id, nS, nC)) == "9cf26ab756a174cee6362d642caf181dcef16ab6ee33e8fa9e8a6e8862edc8d8", "pairing: the app's proof of the code matches the connector's check");
+        Check(PairCrypto.Hex(PairCrypto.Mac(code, PairCrypto.PairC2S, 47731, id, nS, nC)) == "ee953b7ad072c264d07cc38f81892a7cfe442235dfda0f1745cc655114cf4faa", "pairing: the connector's proof of the code matches the app's check");
+        var key = PairCrypto.DeriveKey(code, nS, nC, id);
+        Check(PairCrypto.Hex(key) == "c086eae379926ac889434ba3d5a228d100009b11ff693350bd0196e1f836d197", "pairing: both sides derive the same key");
+        Check(PairCrypto.Hex(PairCrypto.Mac(key, PairCrypto.AuthC2S, 47731, id, nS, nC)) == "afc2694020110629d7af8bf8dd21e7f8ca367865cda50d1ea608c2f5c9fb4b14", "pairing: the connector's proof on connecting matches");
+        Check(PairCrypto.Hex(PairCrypto.Mac(key, PairCrypto.AuthS2C, 47731, id, nS, nC)) == "aa0496e63d2299eeac39fd97a64d2323002ee576048bb5b9c838469457a6cff8", "pairing: the app's proof on connecting matches");
+        Check(PairCrypto.Hex(PairCrypto.Mac(key, PairCrypto.AuthS2C, 47732, id, nS, nC)) != "aa0496e63d2299eeac39fd97a64d2323002ee576048bb5b9c838469457a6cff8", "pairing: the port is part of every proof (no relaying to another port)");
+        Check(PairCrypto.Hex(PairCrypto.Mac(key, PairCrypto.AuthC2S, 47731, id, nS, nC)) != PairCrypto.Hex(PairCrypto.Mac(key, PairCrypto.AuthS2C, 47731, id, nS, nC)), "pairing: the two directions' proofs differ (no reflecting one back)");
+
+        // constant-time compare
+        Check(PairCrypto.FixedTimeEquals(new byte[] { 1, 2, 3 }, new byte[] { 1, 2, 3 }), "pairing: equal bytes compare equal");
+        Check(!PairCrypto.FixedTimeEquals(new byte[] { 1, 2, 3 }, new byte[] { 1, 2, 4 }) && !PairCrypto.FixedTimeEquals(new byte[] { 9, 2, 3 }, new byte[] { 1, 2, 3 }), "pairing: a difference anywhere compares unequal");
+        Check(!PairCrypto.FixedTimeEquals(new byte[] { 1, 2 }, new byte[] { 1, 2, 3 }) && !PairCrypto.FixedTimeEquals(null, new byte[0]), "pairing: other lengths and nothing compare unequal");
+        Check(PairCrypto.FromHex("ABCD", 2) == null && PairCrypto.FromHex("abc", 2) == null && PairCrypto.FromHex("zz", 1) == null && PairCrypto.FromHex(null, 1) == null, "pairing: only exact lower-case hex is read");
+
+        // codes
+        bool roundTrips = true;
+        for (int i = 0; i < 300; i++)
+        {
+            var c = PairCrypto.RandomBytes(16);
+            string f = PairCode.Format(c);
+            roundTrips &= f.Length == 30 && PairCrypto.FixedTimeEquals(PairCode.Parse(f), c) && PairCrypto.FixedTimeEquals(PairCode.Parse(f.Replace("-", "").ToLowerInvariant()), c);
+        }
+        Check(roundTrips, "pairing: 300 random codes read back, also in lower case without dashes");
+        Check(PairCrypto.FixedTimeEquals(PairCode.Parse(" ooog4 or4om 3oe2o 9185g r38eiw "), code), "pairing: O reads as 0 and I as 1, spaces don't matter");
+        Check(PairCode.Parse("000G4-0R40M-30E20-9185G-R38E1X") == null, "pairing: a code whose padding bits aren't 0 is refused");
+        Check(PairCode.Parse("U00G4-0R40M-30E20-9185G-R38E1W") == null && PairCode.Parse("000G4-0R40M-30E20-9185G-R38E1") == null && PairCode.Parse(null) == null, "pairing: other letters and lengths are refused");
+
+        // a code lives 60 s and allows 3 tries; one success ends it
+        var now = new DateTime(2026, 12, 14, 12, 0, 0, DateTimeKind.Utc);
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sb-pair-test-" + Guid.NewGuid().ToString("N"));
+        string file = System.IO.Path.Combine(dir, "paired-browsers.dat");
+        try
+        {
+            var p = new Pairing(PairedStore.Load(file), () => now);
+            Check(p.View() == null && p.BeginAttempt() == null, "pairing: no code, no tries, before Pair browser");
+            p.Start();
+            var v = p.View();
+            Check(v != null && v.Status == "waiting" && v.TriesLeft == 3 && PairCode.Parse(v.Code) != null, "pairing: Pair browser shows a code with 3 tries");
+            Check(v.ExpiresAt == PairedStore.ToUnixMs(now.AddSeconds(60)), "pairing: the code lasts 60 s");
+            var first = PairCode.Parse(v.Code);
+            var t1 = p.BeginAttempt(); p.Failed(t1);
+            var t2 = p.BeginAttempt(); p.Failed(t2);
+            Check(p.View().Status == "waiting" && p.View().TriesLeft == 1, "pairing: two failed tries leave one");
+            var t3 = p.BeginAttempt();
+            Check(t3 != null && p.BeginAttempt() == null, "pairing: no fourth try");
+            p.Failed(t3);
+            Check(p.View().Status == "used" && p.View().Code == null, "pairing: three failed tries end the code");
+            Check(!p.Complete(t3, id, key, "Opera GX", null), "pairing: a code ended by failed tries pairs nothing");
+
+            p.Start();
+            var second = PairCode.Parse(p.View().Code);
+            Check(!PairCrypto.FixedTimeEquals(first, second), "pairing: each Pair browser makes a new code");
+            var t = p.BeginAttempt();
+            Check(PairCrypto.FixedTimeEquals(t, second), "pairing: a try works with the code shown");
+            var k1 = PairCrypto.DeriveKey(t, nS, nC, id);
+            Check(p.Complete(t, id, k1, "Opera GX", null), "pairing: a proved try pairs");
+            v = p.View();
+            Check(v.Status == "paired" && v.Browser == "Opera GX" && v.Code == null, "pairing: the code ends once it paired");
+            Check(p.BeginAttempt() == null && !p.Complete(t, "ffeeddccbbaa99887766554433221100", k1, null, null), "pairing: a used code pairs nothing else");
+            Check(PairCrypto.FixedTimeEquals(p.KeyOf(id), k1) && p.KeyOf("ffeeddccbbaa99887766554433221100") == null, "pairing: the browser's key is kept, and only its");
+
+            p.Start();
+            now = now.AddMilliseconds(59999);
+            p.Tick();
+            Check(p.View().Status == "waiting", "pairing: still waiting just before the minute is up");
+            now = now.AddMilliseconds(2);
+            p.Tick();
+            Check(p.View().Status == "expired" && p.View().Code == null && p.BeginAttempt() == null, "pairing: after 60 s the code is gone");
+
+            p.Start();
+            var late = p.BeginAttempt();
+            now = now.AddSeconds(61);
+            Check(!p.Complete(late, "1234567890abcdef1234567890abcdef", k1, null, null), "pairing: a code that ran out during its try pairs nothing");
+            p.Start();
+            var stale = p.BeginAttempt();
+            p.Start();
+            Check(!p.Complete(stale, "1234567890abcdef1234567890abcdef", k1, null, null), "pairing: a new code stops the one before");
+            p.Cancel();
+            Check(p.View() == null && p.BeginAttempt() == null, "pairing: Cancel ends the code");
+
+            // kept encrypted for this Windows user
+            var reloaded = PairedStore.Load(file);
+            Check(reloaded.All.Count == 1 && reloaded.All[0].ClientId == id && PairCrypto.FixedTimeEquals(reloaded.All[0].Key, k1) && reloaded.All[0].Name == "Opera GX", "pairing: paired browsers survive a restart");
+            var bytes = System.IO.File.ReadAllBytes(file);
+            string latin = System.Text.Encoding.GetEncoding(28591).GetString(bytes);
+            Check(!latin.Contains(id) && !latin.Contains(PairCrypto.Hex(k1)) && !ContainsBytes(bytes, k1) && !latin.Contains("Opera"), "pairing: the file is encrypted (no id, key or name readable in it)");
+
+            // re-pairing a browser removes its old pairing; Forget removes one
+            p.Start();
+            var r = p.BeginAttempt();
+            string id2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            Check(p.Complete(r, id2, k1, "Firefox", id), "pairing: pairing again works");
+            Check(p.KeyOf(id) == null && p.KeyOf(id2) != null && p.List().Count == 1, "pairing: pairing again replaces the browser's old pairing");
+            Check(p.Forget(id2) && p.KeyOf(id2) == null && PairedStore.Load(file).All.Count == 0, "pairing: Forget removes a browser, also from the file");
+
+            // at most 8
+            for (int i = 0; i < Pairing.MaxBrowsers; i++)
+            {
+                p.Start();
+                var ti = p.BeginAttempt();
+                p.Complete(ti, i.ToString("x32"), k1, "Brave", null);
+            }
+            Check(p.List().Count == Pairing.MaxBrowsers, "pairing: 8 browsers can be paired");
+            p.Start();
+            Check(p.View().Status == "full" && p.View().Code == null && p.BeginAttempt() == null, "pairing: with 8 paired, Pair browser asks to forget one first");
+
+            // names: only browsers the connector can report reach the widget
+            Check(Pairing.KnownBrowser("Opera GX") == "Opera GX" && Pairing.KnownBrowser("Call 1-800 now") == null && Pairing.KnownBrowser(null) == null, "pairing: unknown browser names are dropped");
+
+            // a damaged file (or another Windows user's) is set aside, and pairing starts over
+            System.IO.File.WriteAllBytes(file, new byte[] { 1, 2, 3, 4 });
+            var broken = PairedStore.Load(file);
+            Check(broken.All.Count == 0 && !System.IO.File.Exists(file) && System.IO.Directory.GetFiles(dir, "paired-browsers.dat.unreadable-*").Length == 1, "pairing: an unreadable file is set aside");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
+
+        // what of a tab's address reaches the app (the same cases as the connector's trimUrl)
+        var trims = new[]
+        {
+            new[] { "https://www.youtube.com/shorts/abc123?feature=share", "https://www.youtube.com/shorts/" },
+            new[] { "https://www.youtube.com/watch?v=q8Wn&t=10#x", "https://www.youtube.com/watch/" },
+            new[] { "https://music.youtube.com/watch?v=1", "https://music.youtube.com/watch/" },
+            new[] { "https://www.youtube.com/@chan/live", "https://www.youtube.com/live/" },
+            new[] { "https://www.instagram.com/reels/C9xQ2/", "https://www.instagram.com/reels/" },
+            new[] { "https://www.instagram.com/someone/live/", "https://www.instagram.com/live/" },
+            new[] { "https://www.instagram.com/direct/t/123/", "https://www.instagram.com/direct/" },
+            new[] { "https://www.instagram.com/p/xyz/", "https://www.instagram.com/" },
+            new[] { "https://m.facebook.com/watch/?v=5", "https://m.facebook.com/watch/" },
+            new[] { "https://www.facebook.com/page/videos/123/", "https://www.facebook.com/videos/" },
+            new[] { "https://x.com/user/status/123", "https://x.com/status/" },
+            new[] { "https://open.spotify.com/episode/abc", "https://open.spotify.com/episode/" },
+            new[] { "https://open.spotify.com/track/abc", "https://open.spotify.com/" },
+            new[] { "https://user:pw@example.com:8443/secret/path?q=1#f", "https://example.com/" },
+            new[] { "file:///C:/Users/me/song.mp3", "file:///" },
+            new[] { "chrome://newtab/", "chrome://newtab/" },
+            new[] { "about:blank", "" },
+            new[] { "not a url", "" },
+            new[] { "https://notyoutube.com/shorts/x", "https://notyoutube.com/" },
+            new[] { "https://evil.youtube.com.example.org/shorts/x", "https://evil.youtube.com.example.org/" },
+        };
+        foreach (var c in trims) Check(PageAddress.Trim(c[0]) == c[1], "address: " + c[0] + " -> " + c[1] + " (got " + PageAddress.Trim(c[0]) + ")");
+        bool sameKind = true;
+        foreach (var c in trims)
+        {
+            string host = Keys.HostOf(c[0]);
+            if (host == null) continue;
+            sameKind &= Racks.KindOf(null, host, c[0], false) == Racks.KindOf(null, Keys.HostOf(c[1]) ?? host, c[1], false);
+            sameKind &= Keys.HostOf(c[1]) == null || Keys.HostOf(c[1]) == host;
+        }
+        Check(sameKind, "address: a trimmed address sorts into the same kind of deck, under the same site");
+    }
+
     private static int Main()
     {
+        PairingTests();
+        UpdateTests();
+        AppFilesTests();
         SpotlightTests();
+        ShortSoundTests();
+        DipTests();
+        RackTests();
+        StudioTests();
         // ---- planner ----
         var r = DuckPlanner.Plan(new[] { Item("reel", false), Item("spotify", true) }, true);
         Check(!r.Duck["spotify"] && !r.Duck["reel"], "music alone is never ducked");

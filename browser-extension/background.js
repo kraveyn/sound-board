@@ -2,17 +2,25 @@
 // A small remote control for the Sound Board app on this PC. It tells the app which tabs make sound, with their
 // titles, and carries out the app's requests on single tabs: fade the page's own players, pause them, play them
 // again, mute the tab. The app decides what to do and when; this only does it, so a new Sound Board rarely needs
-// a new connector. It only ever talks to 127.0.0.1.
+// a new connector. It only ever talks to 127.0.0.1, and only once it is paired with the app (pairing.js): each
+// connection starts with both sides proving they hold the key from pairing, the app first. Until the app has proved
+// itself, the connector sends nothing about tabs and obeys nothing.
 //
 // Messages (JSON over a WebSocket on 127.0.0.1)
+//   proving it:   from the app auth {nonce}; to it auth {clientId, nonce, mac}; from it auth_ok {mac}
+//   pairing:      to the app pair_init, pair_confirm; from it pair_challenge, pair_ok
 //   to the app:   hello, tabs, result, access, updating, updateFailed, pong
 //   from the app: welcome, ping, tab, levels, focus, update, askAccess
-//   from its own pages (content.js): tabLevel, which asks for the volume this tab was given on its row
+//   from its own pages: tabLevel (content.js), which asks for the volume this tab was given on its row;
+//   pair and status (pair.html)
 
+if (typeof importScripts === 'function' && !globalThis.SoundBoardPairing) importScripts('pairing.js');   // Firefox lists it in its manifest
+const SBP = globalThis.SoundBoardPairing;
 const B = globalThis.browser || globalThis.chrome;
 const PROTOCOL = 2;
-const FEATURES = ['tabs', 'focus', 'mute', 'page', 'levels', 'update', 'access', 'tabLevels', 'transport'];
+const FEATURES = ['tabs', 'focus', 'mute', 'page', 'levels', 'update', 'access', 'tabLevels', 'transport', 'dip'];
 const PORTS = [47731, 47732, 47733, 47734];
+const UNPAIRED = 4001;                  // the app's close code for a connector it doesn't know (host/src/ExtensionServer.cs)
 const LINGER_MS = 30 * 60 * 1000;      // a tab that played recently stays listed (as idle) this long
 const ALARM = 'soundboard-reconnect';
 const ALL_SITES = { origins: ['<all_urls>'] };
@@ -28,6 +36,8 @@ let refreshTimer = null;
 let keepAlive = null;
 let lastAudible = {};                   // tabId -> last time it was heard
 let loaded = false;
+let me;                                 // this connector's pairing { clientId, key, pairedAt }; null = not paired, undefined = not read yet
+let rejected = false;                   // the app closed us as unknown (forgotten in the widget, or paired with another app)
 
 // ---------------------------------------------------------------------------------------------
 // Which browser are we in? (the app uses this to stop listing the whole browser as one source)
@@ -47,11 +57,37 @@ function browserName() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Connection to the app
+// Pairing (once per browser) and the connection to the app
 // ---------------------------------------------------------------------------------------------
-function connect() {
+async function myPairing() {
+  if (me === undefined) {
+    try { me = await SBP.load(); } catch (e) { me = null; }
+  }
+  return me;
+}
+
+// The toolbar button's badge: nothing when all is well, ! when the connector needs pairing.
+function showBadge(state) {
+  const title = state === 'pair' ? 'Sound Board Connector: not paired yet. Click to pair it with Sound Board.'
+    : state === 'rejected' ? "Sound Board Connector: Sound Board doesn't know this browser. Click to pair it again."
+    : 'Sound Board Connector';
+  const quiet = (p) => { try { Promise.resolve(p).catch(() => {}); } catch (e) {} };
+  try {
+    quiet(B.action.setBadgeText({ text: state ? '!' : '' }));
+    if (state) quiet(B.action.setBadgeBackgroundColor({ color: '#ffb547' }));
+    quiet(B.action.setTitle({ title }));
+  } catch (e) {}
+}
+
+async function connect() {
   if (open || connecting) return;
   connecting = true;
+  const pairing = await myPairing();
+  if (!pairing) {                       // not paired: nothing to say to anyone
+    connecting = false;
+    showBadge('pair');
+    return;
+  }
   const port = PORTS[portIndex % PORTS.length];
   let sock;
   try {
@@ -61,46 +97,169 @@ function connect() {
     portIndex++;
     return;
   }
-  const giveUp = setTimeout(() => { try { sock.close(); } catch (e) {} }, 2500);
-
-  sock.onopen = () => {
+  let stage = 'challenge';              // challenge -> proof -> open
+  let nonceS = '', nonceC = '';
+  let chain = Promise.resolve();
+  let ended = false;
+  // Ends this connection and moves on at once, without waiting for the other side to finish closing: a server that
+  // never answers a close can't hold the connector up.
+  const end = (code) => {
+    if (ended) return;
+    ended = true;
     clearTimeout(giveUp);
-    ws = sock;
-    open = true;
-    connecting = false;
-    hello().then(() => scheduleSnapshot(0));
-    clearInterval(refreshTimer);
-    refreshTimer = setInterval(() => scheduleSnapshot(0), 5000);
-    // Firefox puts an idle background page to sleep, which would drop the connection; a small call now and then
-    // keeps it awake while the app is there (Chrome keeps it awake for the connection itself)
-    clearInterval(keepAlive);
-    if (FIREFOX) keepAlive = setInterval(() => { B.runtime.getPlatformInfo().catch(() => {}); }, 20000);
-  };
-
-  sock.onmessage = (ev) => {
-    let msg;
-    try { msg = JSON.parse(ev.data); } catch (e) { return; }
-    handle(msg).catch(() => {});
-  };
-
-  sock.onclose = () => {
-    clearTimeout(giveUp);
+    sock.onmessage = null;
+    sock.onclose = null;
+    sock.onerror = null;
+    try { sock.close(); } catch (e) {}
     const wasOpen = ws === sock && open;
     if (ws === sock) { ws = null; open = false; }
     connecting = false;
     clearInterval(refreshTimer);
     clearInterval(keepAlive);
-    if (wasOpen) {
-      releaseAll();                     // the app went away: never leave a tab paused or muted
-      setTimeout(connect, 1000);
-    } else {
-      portIndex++;
-      // try the other ports quickly, then back off
-      setTimeout(connect, portIndex % PORTS.length === 0 ? 4000 : 150);
+    if (wasOpen) releaseAll();          // the app went away: never leave a tab paused or muted
+    if (code === UNPAIRED && pairing === me) {
+      rejected = true;                  // the key stays: a fake server can send this too
+      showBadge('rejected');
     }
+    if (wasOpen && !rejected) { setTimeout(connect, 1000); return; }
+    portIndex++;
+    // try the other ports quickly, then back off (slower while the app says it doesn't know us)
+    setTimeout(connect, portIndex % PORTS.length !== 0 ? 150 : rejected ? 15000 : 4000);
+  };
+  const giveUp = setTimeout(() => end(null), 2500);
+
+  sock.onmessage = (ev) => {
+    chain = chain.then(async () => {
+      let msg = null;
+      try { msg = JSON.parse(ev.data); } catch (e) {}
+      if (stage === 'open') {
+        if (msg && ws === sock) handle(msg).catch(() => {});
+        return;
+      }
+      // Until the app has proved it holds our key, the connector sends nothing but its own proof and obeys nothing.
+      if (stage === 'challenge' && msg && msg.type === 'auth' && SBP.isHex(msg.nonce, 32)) {
+        stage = 'proof';
+        nonceS = msg.nonce;
+        nonceC = SBP.randomHex(32);
+        const mac = await SBP.mac(pairing.key, SBP.LABELS.AUTH_C2S, port, pairing.clientId, nonceS, nonceC);
+        sock.send(JSON.stringify({ type: 'auth', clientId: pairing.clientId, nonce: nonceC, mac, browser: browserName() }));
+        return;
+      }
+      if (stage === 'proof' && msg && msg.type === 'auth_ok'
+          && await SBP.verify(pairing.key, msg.mac, SBP.LABELS.AUTH_S2C, port, pairing.clientId, nonceS, nonceC)) {
+        stage = 'open';
+        clearTimeout(giveUp);
+        ws = sock;
+        open = true;
+        connecting = false;
+        rejected = false;
+        showBadge(null);
+        hello().then(() => scheduleSnapshot(0));
+        clearInterval(refreshTimer);
+        refreshTimer = setInterval(() => scheduleSnapshot(0), 5000);
+        // Firefox puts an idle background page to sleep, which would drop the connection; a small call now and then
+        // keeps it awake while the app is there (Chrome keeps it awake for the connection itself)
+        clearInterval(keepAlive);
+        if (FIREFOX) keepAlive = setInterval(() => { B.runtime.getPlatformInfo().catch(() => {}); }, 20000);
+        return;
+      }
+      stage = 'refused';                // not the app, or not ours
+      end(null);
+    }).catch(() => end(null));
   };
 
+  sock.onclose = (ev) => end(ev && ev.code);
   sock.onerror = () => {};              // onclose follows
+}
+
+// Pairs on one port with the code P: the app has to prove it knows P before anything that depends on P is sent.
+function pairOnPort(port, code, clientId, replaces) {
+  return new Promise((resolve) => {
+    let sock = null, done = false, answered = false, stage = 'challenge', nonceS = '', nonceC = '', codeKey = null;
+    let chain = Promise.resolve();
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { if (sock) sock.close(); } catch (e) {}
+      resolve(Object.assign({ answered }, r));
+    };
+    const timer = setTimeout(() => finish({ ok: false }), 4000);
+    try {
+      sock = new WebSocket(`ws://127.0.0.1:${port}/soundboard`);
+    } catch (e) {
+      finish({ ok: false });
+      return;
+    }
+    sock.onmessage = (ev) => {
+      chain = chain.then(async () => {
+        if (done) return;
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch (e) {}
+        if (stage === 'challenge' && msg && msg.type === 'auth' && SBP.isHex(msg.nonce, 32)) {
+          answered = true;
+          stage = 'check';
+          nonceS = msg.nonce;
+          nonceC = SBP.randomHex(32);
+          sock.send(JSON.stringify({ type: 'pair_init', clientId, nonce: nonceC, browser: browserName() }));
+          return;
+        }
+        if (stage === 'check' && msg && msg.type === 'pair_challenge') {
+          codeKey = await SBP.hmacKey(code);
+          if (!(await SBP.verify(codeKey, msg.mac, SBP.LABELS.PAIR_S2C, port, clientId, nonceS, nonceC))) {
+            finish({ ok: false });      // not Sound Board, or not this code: nothing more is sent
+            return;
+          }
+          stage = 'confirm';
+          const mac = await SBP.mac(codeKey, SBP.LABELS.PAIR_C2S, port, clientId, nonceS, nonceC);
+          sock.send(JSON.stringify(Object.assign({ type: 'pair_confirm', mac }, replaces ? { replaces } : {})));
+          return;
+        }
+        if (stage === 'confirm' && msg && msg.type === 'pair_ok') {
+          finish({ ok: true, key: await SBP.deriveKey(code, nonceS, nonceC, clientId) });
+          return;
+        }
+        finish({ ok: false });
+      }).catch(() => finish({ ok: false }));
+    };
+    sock.onclose = () => { chain.then(() => finish({ ok: false })); };
+    sock.onerror = () => {};
+  });
+}
+
+// From the pairing page: pairs with the code the widget shows. The new key replaces any older one.
+let pairingNow = null;
+function pairWith(text) {
+  if (!pairingNow) pairingNow = pairWithNow(text).finally(() => { pairingNow = null; });
+  return pairingNow;
+}
+
+async function pairWithNow(text) {
+  const code = SBP.parseCode(text);
+  if (!code) return { ok: false, error: 'format' };
+  const old = await myPairing();
+  const clientId = SBP.randomHex(16);
+  let answered = false;
+  for (const port of PORTS) {
+    const r = await pairOnPort(port, code, clientId, old ? old.clientId : null);
+    if (r.answered) answered = true;
+    if (!r.ok) continue;
+    const rec = { clientId, key: r.key, pairedAt: Date.now() };
+    try { await SBP.save(rec); } catch (e) { return { ok: false, error: 'storage' }; }
+    me = rec;
+    rejected = false;
+    showBadge(null);
+    portIndex = PORTS.indexOf(port);
+    if (ws) { try { ws.close(); } catch (e) {} }   // the connection made with the old key ends; the new key connects
+    else setTimeout(ensureConnected, 50);
+    return { ok: true };
+  }
+  return { ok: false, error: answered ? 'code' : 'noapp' };
+}
+
+async function pairingStatus() {
+  const pairing = await myPairing();
+  return { paired: !!pairing, connected: open, rejected, access: await hasAccess(), browser: browserName() };
 }
 
 function send(msg) {
@@ -282,9 +441,10 @@ async function page(tabId, op, args = []) {
 // Requests from the app for one tab: a list of steps, run in order, answered with each step's result and the
 // tab's state afterwards. Steps: hold [ms] (fade out what plays), pause, release [ms] (play what we paused and
 // fade it up), rise [ms] (from silence up), reset, state, level [0..1], tabLevel [0..1] (the tab's own volume, which
-// it keeps through reloads while it stays on the same site), mute, unmute.
+// it keeps through reloads while it stays on the same site), mute, unmute, dip [gain, ms] (part of the way down for a
+// short sound above it, never paused; release brings it back up) (connector 0.7).
 // ---------------------------------------------------------------------------------------------
-const PAGE_STEPS = new Set(['hold', 'pause', 'release', 'rise', 'reset', 'state', 'level']);
+const PAGE_STEPS = new Set(['hold', 'pause', 'release', 'rise', 'reset', 'state', 'level', 'dip']);
 const BUTTON_STEPS = new Set(['play', 'stop', 'next', 'prev']);   // the widget's own buttons (connector 0.6)
 const touched = new Set();              // tabs whose page we turned down or paused: let go of them if the app goes away
 
@@ -292,7 +452,7 @@ function saveTouched() {
   B.storage.session.set({ touched: [...touched] }).catch(() => {});
 }
 
-async function runStep(tabId, op, arg) {
+async function runStep(tabId, op, arg, arg2) {
   if (op === 'tabLevel') {
     const n = Number(arg);
     if (!Number.isFinite(n)) return null;
@@ -324,8 +484,8 @@ async function runStep(tabId, op, arg) {
     return r;
   }
   if (!PAGE_STEPS.has(op)) return null;
-  const r = await page(tabId, op, op === 'level' ? [Number(arg)] : op === 'hold' || op === 'release' || op === 'rise' ? [clampMs(arg)] : []);
-  if (op === 'hold' || op === 'pause') touched.add(tabId);
+  const r = await page(tabId, op, op === 'level' ? [Number(arg)] : op === 'dip' ? [Number(arg), clampMs(arg2)] : op === 'hold' || op === 'release' || op === 'rise' ? [clampMs(arg)] : []);
+  if (op === 'hold' || op === 'pause' || op === 'dip') touched.add(tabId);
   else if (op === 'release' || op === 'reset' || op === 'rise') touched.delete(tabId);
   return r;
 }
@@ -335,7 +495,7 @@ async function runTab(msg) {
   const results = [];
   for (const step of Array.isArray(msg.steps) ? msg.steps : []) {
     if (!Array.isArray(step) || typeof step[0] !== 'string') { results.push(null); continue; }
-    results.push(await runStep(tabId, step[0], step[1]));
+    results.push(await runStep(tabId, step[0], step[1], step[2]));
   }
   saveTouched();
   let tab = null;
@@ -454,7 +614,11 @@ async function onAccessChanged() {
 }
 
 async function openAccessPage() {
-  const url = B.runtime.getURL('access.html');
+  await openPage('access.html');
+}
+
+async function openPage(file) {
+  const url = B.runtime.getURL(file);
   try {
     const tabs = await B.tabs.query({});
     const there = tabs.find((t) => (t.url || '').startsWith(url));
@@ -521,10 +685,41 @@ function loadState() {
   return loading;
 }
 
-function favicon(url) {
-  if (!url) return '';
-  if (url.startsWith('data:') && url.length > 60000) return '';
-  return url;
+// A tab's icon goes to the app only as a data: image made here in the browser, never as a site's address: the widget
+// never fetches anything from a site. Chromium-based browsers draw it from their own icon cache (the "favicon"
+// permission, chrome-extension://<id>/_favicon/); Firefox's icon is sent only when it already is a data: image.
+const ICON_MAX = 60000;
+const ICON_TYPES = /^image\/(png|x-icon|vnd\.microsoft\.icon|gif|jpeg|webp|bmp|svg\+xml)$/;
+const FAVICON_CACHE = (B.runtime.getManifest().permissions || []).includes('favicon');
+const icons = new Map();               // page address -> data: image, '' while it is being made or when there is none
+function favicon(t) {
+  const own = t.favIconUrl || '';
+  if (own.startsWith('data:image/')) return own.length <= ICON_MAX ? own : '';
+  const page = t.url || '';
+  // only a tab that shows an icon of its own: the cache gives every other page the browser's plain globe
+  if (!own || !FAVICON_CACHE || !/^https?:/.test(page)) return '';
+  if (icons.has(page)) return icons.get(page);
+  icons.set(page, '');
+  if (icons.size > 400) icons.delete(icons.keys().next().value);
+  iconFromCache(page).then((data) => {
+    if (data && icons.has(page)) { icons.set(page, data); scheduleSnapshot(200); }
+  }, () => {});
+  return '';
+}
+async function iconFromCache(page) {
+  const u = new URL(B.runtime.getURL('/_favicon/'));
+  u.searchParams.set('pageUrl', page);
+  u.searchParams.set('size', '32');
+  const r = await fetch(u.toString());
+  if (!r.ok) return '';
+  const type = (r.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+  if (!ICON_TYPES.test(type)) return '';
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (!bytes.length || bytes.length > 40000) return '';
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  const data = 'data:' + type + ';base64,' + btoa(bin);
+  return data.length <= ICON_MAX ? data : '';
 }
 
 async function snapshot() {
@@ -544,8 +739,8 @@ async function snapshot() {
       id: t.id,
       windowId: t.windowId,
       title: t.title || '',
-      url: t.url || t.pendingUrl || '',
-      favIconUrl: favicon(t.favIconUrl),
+      url: SBP.trimUrl(t.url || t.pendingUrl || ''),   // scheme://host/, plus a word for a few sites (pairing.js)
+      favIconUrl: favicon(t),
       audible: !!t.audible,
       muted: !!(t.mutedInfo && t.mutedInfo.muted),
       mutedByUs: byUs,
@@ -604,10 +799,23 @@ B.tabs.onRemoved.addListener((tabId) => {
 });
 
 // A page of a tab that has its own volume asks for it as it starts (content.js), so a reload doesn't lose it.
+// The pairing page (pair.html, the connector's own page) pairs and asks how things stand.
 B.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (!msg || msg.type !== 'tabLevel' || !sender || sender.id !== B.runtime.id || !sender.tab) return false;
-  loadState().then(() => reply({ level: ownLevel(sender.tab) }), () => reply({ level: null }));
-  return true;                          // answers once the state is loaded
+  if (!msg || !sender || sender.id !== B.runtime.id) return false;
+  if (msg.type === 'tabLevel' && sender.tab) {
+    loadState().then(() => reply({ level: ownLevel(sender.tab) }), () => reply({ level: null }));
+    return true;                        // answers once the state is loaded
+  }
+  const fromPairPage = typeof sender.url === 'string' && sender.url.startsWith(B.runtime.getURL('pair.html'));
+  if (fromPairPage && msg.type === 'pair' && typeof msg.code === 'string') {
+    pairWith(msg.code).then(reply, () => reply({ ok: false, error: 'failed' }));
+    return true;
+  }
+  if (fromPairPage && msg.type === 'status') {
+    pairingStatus().then(reply, () => reply(null));
+    return true;
+  }
+  return false;
 });
 B.tabs.onReplaced.addListener(() => scheduleSnapshot(0));
 
@@ -619,8 +827,10 @@ B.runtime.onStartup.addListener(ensureConnected);
 B.runtime.onInstalled.addListener(async (details) => {
   ensureConnected();
   const ok = await ensureScripts();
-  // first install: ask for site access right away, in its own small window
-  if (!ok && details && details.reason === 'install') await openAccessPage();
+  const reason = details && details.reason;
+  // installed, or reloaded from its folder, and not paired yet: the pairing page opens (it asks for site access after)
+  if ((reason === 'install' || reason === 'update') && !(await myPairing())) await openPage('pair.html');
+  else if (!ok && reason === 'install') await openAccessPage();   // first install: ask for site access right away
 });
 
 B.alarms.get(ALARM).then((a) => {
@@ -630,7 +840,9 @@ B.alarms.get(ALARM).then((a) => {
 B.action.onClicked.addListener(async () => {
   ensureConnected();
   scheduleSnapshot(0);
-  if (!(await hasAccess())) await openAccessPage();
+  // not paired, or the app doesn't know it: pair; paired without site access: allow it; otherwise how things stand
+  if ((await myPairing()) && !rejected && !(await hasAccess())) await openAccessPage();
+  else await openPage('pair.html');
 });
 
 loadState();

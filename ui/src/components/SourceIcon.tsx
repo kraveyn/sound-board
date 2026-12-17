@@ -10,6 +10,7 @@ import {
   Play,
   Podcast,
   Radio,
+  SlidersVertical,
   Tv,
   type LucideIcon,
 } from "lucide-react";
@@ -54,6 +55,8 @@ export function glyphFor(d: Display): LucideIcon {
       return MessageCircle;
     case "game":
       return Gamepad2;
+    case "studio":
+      return SlidersVertical;
     case "web":
       return Globe;
     default:

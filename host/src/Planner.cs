@@ -10,6 +10,7 @@ namespace SoundBoard
         public string Key;
         public bool Active;           // heard recently (attack/hold applied)
         public bool Exempt;           // "never duck": neither ducks nor gets ducked
+        public bool Short;            // makes short sounds (chess moves, pings): never pauses anything, only dips what is below
         public bool CurrentlyDucked;  // ducked right now
         public bool MaybePlaying;     // a ducked source we cannot hear (its volume is 0) but whose stream is still running
     }
@@ -18,6 +19,8 @@ namespace SoundBoard
     {
         public readonly Dictionary<string, bool> Duck = new Dictionary<string, bool>();
         public readonly Dictionary<string, string> DuckedBy = new Dictionary<string, string>();
+        /// <summary>Turned down for a moment (not paused) while a short sound above it sounds: key -> that deck.</summary>
+        public readonly Dictionary<string, string> DippedBy = new Dictionary<string, string>();
         public readonly HashSet<string> AssumedActive = new HashSet<string>();
         /// <summary>The source that is currently pushing others down, or null.</summary>
         public string Leader;
@@ -30,6 +33,8 @@ namespace SoundBoard
     /// source below it is ducked. A source that comes back from being ducked while its stream is still
     /// running is treated as playing until it can be measured again, so the ones below it do not pop up
     /// for a moment and then drop again.
+    /// A deck that makes short sounds (chess moves, pings) never wins: while one of its sounds plays, the decks below it
+    /// that would play are only turned down a little (a dip), and come straight back after.
     /// A spotlight (decks the person tapped) overrides all of that: only the decks in it are heard, every other one is
     /// held, Bypass or not, playing or not, until the spotlight is turned off.
     /// </summary>
@@ -54,7 +59,7 @@ namespace SoundBoard
                     return r;
                 }
             }
-            string winner = null;
+            string winner = null, dipper = null;
             foreach (var it in ordered)
             {
                 if (!enabled || it.Exempt) { r.Duck[it.Key] = false; continue; }
@@ -65,6 +70,12 @@ namespace SoundBoard
                     continue;
                 }
                 r.Duck[it.Key] = false;
+                if (it.Short)
+                {
+                    if (it.Active && dipper == null) dipper = it.Key;
+                    continue;
+                }
+                if (dipper != null) r.DippedBy[it.Key] = dipper;
                 bool active = it.Active;
                 if (!active && it.CurrentlyDucked && it.MaybePlaying)
                 {
@@ -116,6 +127,15 @@ namespace SoundBoard
     /// (silent); the volume applied is gain², which sounds even. A time is how long a whole fade takes, so
     /// turning back halfway through takes half as long.
     /// </summary>
+    /// <summary>How far and how fast a deck is turned down while a short sound above it plays.</summary>
+    internal static class Dip
+    {
+        public const double Gain = 0.55;      // as a fade's gain: the sound is at gain² = 30% (about -10 dB)
+        public const double DownMs = 150;     // a whole fade's time, as with Fade: from full to the dip takes a third of it
+        public const double UpMs = 700;
+        public const double HoldMs = 300;     // the dip stays this long after the short sound ends (covers gaps)
+    }
+
     internal static class Fade
     {
         public const int DefaultOutMs = 300, DefaultInMs = 1000;
@@ -285,6 +305,12 @@ namespace SoundBoard
         /// and this marks where the site's next new tab goes (see <see cref="PlaceTab"/>).</summary>
         public static string ForSite(string host) { return "site:" + host; }
 
+        /// <summary>A key as the log may name it: an app or a tab as it is, a site never by its name.</summary>
+        public static string ForLog(string key)
+        {
+            return key != null && key.StartsWith("site:", StringComparison.Ordinal) ? "a site" : key;
+        }
+
         /// <summary>One browser tab's row: "tab:Opera GX#123". A tab keeps its id for as long as the browser runs.</summary>
         public static string ForTab(string browser, int tabId)
         {
@@ -439,6 +465,163 @@ namespace SoundBoard
             }
             while (queue.Count > 0) result.Add(queue.Dequeue());   // keys the full order did not know yet
             return result.Distinct().ToList();
+        }
+    }
+
+    internal enum BurstEvent { None, Blip, Long }
+
+    /// <summary>
+    /// Tells a deck that only makes short sounds (chess moves, pings) from one that plays on (music, a video, a call), by
+    /// how long each burst of its sound lasts on the meter. A burst made while the deck was held (paused or turned down
+    /// by Sound Board), or that can't be told apart from another tab's, says nothing either way.
+    /// </summary>
+    internal sealed class Bursts
+    {
+        public const double MergeMs = 600;            // quiet shorter than this is part of the same burst (between words, notes)
+        public const double BlipMs = 1500;            // a burst this short is a short sound
+        public const double LongMs = 4000;            // one this long is not: music, a video, someone talking
+        public const double CountMs = 15 * 60000;     // short sounds further apart than this start the count again
+        public const double SoonMs = 60000;           // after a short sound, the next sound plays along for this long
+
+        public double OnSince = -1;                   // the burst going on now started then; -1: quiet
+        public int Blips;                             // short bursts in a row
+        public double LastBlip = double.NegativeInfinity;
+        private double _offSince = -1;
+        private bool _long, _unsure;
+
+        public BurstEvent Update(double now, bool sound, bool unsure)
+        {
+            if (OnSince >= 0 && unsure) _unsure = true;
+            if (sound)
+            {
+                _offSince = -1;
+                if (OnSince < 0) { OnSince = now; _long = false; _unsure = unsure; }
+                if (!_long && !_unsure && now - OnSince >= LongMs)
+                {
+                    _long = true;
+                    Blips = 0;
+                    return BurstEvent.Long;
+                }
+                return BurstEvent.None;
+            }
+            if (OnSince < 0) return BurstEvent.None;
+            if (_offSince < 0) _offSince = now;
+            if (now - _offSince < MergeMs) return BurstEvent.None;
+            double length = _offSince - OnSince;
+            OnSince = -1;
+            _offSince = -1;
+            if (_unsure) return BurstEvent.None;
+            if (_long || length > BlipMs) { Blips = 0; return BurstEvent.None; }
+            if (now - LastBlip > CountMs) Blips = 0;
+            Blips++;
+            LastBlip = now;
+            return BurstEvent.Blip;
+        }
+
+        /// <summary>Quiet, or sounding no longer than a short sound could (or than can be told): it may play along now.</summary>
+        public bool Young(double now) { return OnSince < 0 || _unsure || now - OnSince < LongMs; }
+
+        /// <summary>Made a short sound a moment ago: its next one plays along already, before it is known for sure.</summary>
+        public bool JustBlipped(double now) { return Blips >= 1 && now - LastBlip < SoonMs; }
+
+        public void Forget() { Blips = 0; LastBlip = double.NegativeInfinity; }
+    }
+
+    /// <summary>
+    /// Rack templates: ready orders of the kinds of deck, highest first. "newest" is none: a new deck goes on top and
+    /// music to the bottom, as before. With one, a new deck goes on top of its kind, and picking one sorts the rack.
+    /// Short sounds go just above music in both, so a chess move dips the music under it instead of being held by it.
+    /// </summary>
+    internal static class Racks
+    {
+        public const string Newest = "newest", ReelsFirst = "reels", VideosFirst = "videos", Own = "own";
+        public static readonly string[] Kinds = { "call", "reel", "video", "show", "other", "short", "music" };
+        private static readonly string[] Reels = { "call", "reel", "video", "show", "other", "short", "music" };
+        private static readonly string[] Videos = { "call", "video", "reel", "show", "other", "short", "music" };
+
+        public static bool Known(string rack) { return rack == Newest || rack == ReelsFirst || rack == VideosFirst || rack == Own; }
+
+        /// <summary>The kinds in the template's order, or null for "newest".</summary>
+        public static IList<string> OrderOf(string rack, IEnumerable<string> own)
+        {
+            if (rack == ReelsFirst) return Reels;
+            if (rack == VideosFirst) return Videos;
+            if (rack == Own) return Complete(own);
+            return null;
+        }
+
+        /// <summary>Every kind once: the person's order, with any it lacks put back where "Reels first" has them.</summary>
+        public static List<string> Complete(IEnumerable<string> own)
+        {
+            var list = (own ?? Enumerable.Empty<string>()).Where(k => Kinds.Contains(k)).Distinct().ToList();
+            for (int i = 0; i < Reels.Length; i++)
+            {
+                if (list.Contains(Reels[i])) continue;
+                int at = 0;   // after the kind that comes before it in "Reels first", if the list has it
+                for (int j = i - 1; j >= 0; j--) { int p = list.IndexOf(Reels[j]); if (p >= 0) { at = p + 1; break; } }
+                list.Insert(at, Reels[i]);
+            }
+            return list;
+        }
+
+        private static readonly string[] CallApps = { "discord.exe", "ms-teams.exe", "teams.exe", "zoom.exe", "skype.exe", "slack.exe" };
+        private static readonly string[] VideoApps = { "vlc.exe", "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe", "potplayermini64.exe", "potplayermini.exe", "mpv.exe", "wmplayer.exe", "video.ui.exe", "microsoft.media.player.exe", "stremio.exe" };
+        private static readonly string[] CallHosts = { "meet.google.com", "teams.microsoft.com", "teams.live.com", "zoom.us", "app.zoom.us", "discord.com" };
+        private static readonly string[] ShowHosts = { "netflix.com", "primevideo.com", "hotstar.com", "jiohotstar.com", "jiocinema.com", "sonyliv.com", "zee5.com", "disneyplus.com", "crunchyroll.com", "hulu.com", "max.com", "tv.apple.com" };
+        private static readonly string[] VideoHosts = { "youtube.com", "twitch.tv", "kick.com", "vimeo.com", "dailymotion.com", "coursera.org", "udemy.com", "rumble.com" };
+        private static readonly string[] ReelHosts = { "tiktok.com", "instagram.com", "facebook.com", "snapchat.com" };
+
+        private static bool On(string host, string[] hosts) { return host != null && hosts.Any(h => host == h || host.EndsWith("." + h)); }
+
+        /// <summary>What kind of deck this is, from its app or from its tab's address (as the widget names them).</summary>
+        public static string KindOf(string exe, string host, string url, bool music)
+        {
+            if (host == null)
+            {
+                string e = (exe ?? "").ToLowerInvariant();
+                if (CallApps.Contains(e)) return "call";
+                if (music) return "music";
+                if (VideoApps.Contains(e)) return "video";
+                return "other";
+            }
+            string path = "";
+            Uri u;
+            if (url != null && Uri.TryCreate(url, UriKind.Absolute, out u)) path = u.AbsolutePath.ToLowerInvariant();
+            if (On(host, new[] { "spotify.com" }) && path.StartsWith("/episode/")) return "show";
+            if (music) return "music";
+            if (On(host, CallHosts)) return "call";
+            if (On(host, ShowHosts)) return "show";
+            if (On(host, new[] { "youtube.com" })) return path.StartsWith("/shorts/") ? "reel" : "video";
+            if (On(host, new[] { "instagram.com" }))
+            {
+                if (path.Contains("/live")) return "video";
+                if (path.StartsWith("/direct/")) return "other";
+                return "reel";      // reels, stories, and the feed's videos
+            }
+            if (On(host, new[] { "facebook.com" })) return path.StartsWith("/watch") || path.Contains("/videos/") ? "video" : "reel";
+            if (On(host, new[] { "x.com", "twitter.com" })) return path.Contains("/status/") ? "video" : "other";
+            if (On(host, ReelHosts)) return "reel";
+            if (On(host, VideoHosts)) return "video";
+            return "other";
+        }
+
+        private static int Rank(IList<string> kinds, string kind) { int i = kinds.IndexOf(kind); return i < 0 ? kinds.Count : i; }
+
+        /// <summary>Sorts the decks here now (here) by kind, each kind keeping its own order; the other keys keep their slots.</summary>
+        public static List<string> Sort(IList<string> order, ICollection<string> here, Func<string, string> kindOf, IList<string> kinds)
+        {
+            var shown = order.Where(here.Contains).ToList();
+            var sorted = shown.Select((k, i) => new { k, i, r = Rank(kinds, kindOf(k)) }).OrderBy(x => x.r).ThenBy(x => x.i).Select(x => x.k).ToList();
+            return Keys.MergeOrder(order, sorted);
+        }
+
+        /// <summary>Where a new deck of this kind goes: on top of the first deck here of its kind or a lower one.</summary>
+        public static int InsertIndex(IList<string> order, Func<string, bool> here, Func<string, string> kindOf, IList<string> kinds, string kind)
+        {
+            int rank = Rank(kinds, kind);
+            for (int i = 0; i < order.Count; i++)
+                if (here(order[i]) && Rank(kinds, kindOf(order[i])) >= rank) return i;
+            return order.Count;
         }
     }
 }

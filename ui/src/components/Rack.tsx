@@ -1,8 +1,9 @@
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { shortLabel, type Display } from "@/lib/naming";
+import { carryPointer } from "@/lib/pointer";
 import type { Source, TransportAction } from "@/lib/types";
 import { DeckMenu } from "./DeckMenu";
 import { RackUnit } from "./RackUnit";
@@ -16,9 +17,13 @@ interface Props {
   /** the decks in the spotlight (empty: none), and the spotlight's colour */
   spotlight: Set<string>;
   accent?: string;
-  onReorder: (keys: string[]) => void;
+  /** a new order; settled false: only shown for now (the wheel is still turning), not yet sent to the app */
+  onReorder: (keys: string[], settled?: boolean) => void;
   onSpotlight: (key: string, value: boolean) => void;
   onBypass: (key: string, value: boolean) => void;
+  onShortSounds: (key: string, value: boolean) => void;
+  /** a music app Sound Board can pause: may it, for what is on screen */
+  onStudioPause?: (key: string, value: boolean) => void;
   onTransport: (key: string, action: TransportAction) => void;
   onFocus: (key: string, tab?: string) => void;
   onVolume: (key: string, value: number) => void;
@@ -34,6 +39,14 @@ interface MenuAt {
 
 const FLAT = [0, 0, 0, 0, 0];
 
+// The scroll wheel over a deck moves it, a place for each notch (a touchpad: for each WHEEL_STEP px). The deck that was
+// under the pointer stays the one that moves while the wheel keeps turning, though it slides out from under the
+// pointer, until the wheel rests for WHEEL_REST ms or the pointer moves on. Then the new order goes to the app, once:
+// a deck passing a playing one on the way doesn't pause and play it at every notch. Shift+wheel scrolls the list.
+const WHEEL_STEP = 50;
+const WHEEL_REST = 450;
+const WHEEL_ROAM = 24;
+
 // No source "wins" here: whatever plays is live, whatever waits for the one above is held.
 function toneOf(s: Source): Tone {
   if (s.ducked) return "duck";
@@ -44,7 +57,7 @@ function toneOf(s: Source): Tone {
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export function Rack(props: Props) {
-  const { sources, displays, history, empty, spotlight, accent, onReorder, onSpotlight, onBypass, onTransport, onFocus, onVolume, top } = props;
+  const { sources, displays, history, empty, spotlight, accent, onReorder, onSpotlight, onBypass, onShortSounds, onStudioPause, onTransport, onFocus, onVolume, top } = props;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     // Space picks a deck up and puts it down; Enter is the deck's tap (the spotlight), and also puts a deck down
@@ -65,6 +78,10 @@ export function Rack(props: Props) {
   }, []);
   const keys = sources.map((s) => s.key);
   const signature = keys.join("|");
+  const keysNow = useRef(keys);
+  keysNow.current = keys;
+  const draggingNow = useRef(dragging);
+  draggingNow.current = dragging;
 
   // When the order changes by itself (a new source lands on top), slide the units to their new
   // places instead of jumping. A drop the user just made is already in place, so it is skipped.
@@ -82,6 +99,8 @@ export function Rack(props: Props) {
         const before = tops.current.get(n.dataset.key ?? "");
         const after = next.get(n.dataset.key ?? "");
         if (before === undefined || after === undefined || Math.abs(before - after) < 1) continue;
+        // still sliding from the last notch: it goes on from where it is on screen, not from where it started
+        for (const a of n.getAnimations()) if (!(a instanceof CSSAnimation) && !(a instanceof CSSTransition)) a.cancel();
         n.animate([{ transform: `translateY(${before - after}px)` }, { transform: "translateY(0)" }], {
           duration: 380,
           easing: "cubic-bezier(.2,.8,.2,1)",
@@ -92,6 +111,85 @@ export function Rack(props: Props) {
     tops.current = next;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
+
+  // the wheel (see WHEEL_STEP)
+  const [lifted, setLifted] = useState<string | null>(null);
+  const wheel = useRef<{ key: string; order: string[]; start: string; acc: number; x: number; y: number } | null>(null);
+  const rest = useRef<number | undefined>(undefined);
+  // carry: the wheel came to rest with the pointer still on the deck, so it keeps riding along if sending the order
+  // moves the deck again (the "new decks" note above the rack goes away once the rack is arranged)
+  const settle = useCallback(
+    (carry = false) => {
+      window.clearTimeout(rest.current);
+      rest.current = undefined;
+      const w = wheel.current;
+      wheel.current = null;
+      setLifted(null);
+      if (!w || w.order.join("|") === w.start) return;
+      const find = () => listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(w.key)}"]`) ?? null;
+      const from = carry ? find()?.getBoundingClientRect().top : undefined;
+      onReorder(w.order, true);
+      if (from !== undefined) carryPointer(find, from, undefined, 700);   // the app's answer takes a moment
+    },
+    [onReorder],
+  );
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.shiftKey || e.ctrlKey || draggingNow.current) return;
+      let w = wheel.current;
+      if (w && Math.hypot(e.clientX - w.x, e.clientY - w.y) > WHEEL_ROAM) {
+        settle();
+        w = null;
+      }
+      if (!w) {
+        const unit = (e.target as Element | null)?.closest<HTMLElement>(".unit[data-key]");
+        const key = unit?.dataset.key;
+        if (!key) return;
+        w = wheel.current = { key, order: [...keysNow.current], start: keysNow.current.join("|"), acc: 0, x: e.clientX, y: e.clientY };
+      }
+      e.preventDefault();
+      // a deck came or went meanwhile: go on from the rack as it is now
+      const shown = keysNow.current;
+      if (w.order.length !== shown.length || w.order.some((k) => !shown.includes(k))) w.order = [...shown];
+      const i = w.order.indexOf(w.key);
+      if (i < 0) {
+        settle();
+        return;
+      }
+      const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (Math.sign(dy) !== Math.sign(w.acc)) w.acc = 0;
+      w.acc += dy;
+      window.clearTimeout(rest.current);
+      rest.current = window.setTimeout(() => settle(true), WHEEL_REST);
+      setLifted(w.key);
+      if (Math.abs(w.acc) < WHEEL_STEP) return;
+      const j = i + Math.sign(w.acc);
+      w.acc = 0;
+      if (j < 0 || j >= w.order.length) return;
+      // where each deck is on screen right now, mid-slide or not, so the next slide starts there
+      const base = list.getBoundingClientRect().top;
+      for (const n of list.querySelectorAll<HTMLElement>("[data-key]")) tops.current.set(n.dataset.key ?? "", n.getBoundingClientRect().top - base);
+      const moved = w.key;
+      const find = () => list.querySelector<HTMLElement>(`[data-key="${CSS.escape(moved)}"]`);
+      const from = find()?.getBoundingClientRect().top;
+      w.order.splice(i, 1);
+      w.order.splice(j, 0, w.key);
+      onReorder([...w.order], false);
+      // the pointer rides along with the deck, so it is still on it at its new place
+      if (from !== undefined)
+        carryPointer(find, from, (dy) => {
+          if (wheel.current) wheel.current.y += dy;
+        });
+      requestAnimationFrame(() =>
+        list.querySelector<HTMLElement>(`[data-key="${CSS.escape(moved)}"]`)?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" }),
+      );
+    };
+    list.addEventListener("wheel", onWheel, { passive: false });
+    return () => list.removeEventListener("wheel", onWheel);
+  }, [settle, sources.length === 0]);
+  useEffect(() => () => window.clearTimeout(rest.current), []);
 
   const onDragEnd = (e: DragEndEvent) => {
     setDragging(false);
@@ -146,8 +244,10 @@ export function Rack(props: Props) {
                       duckedByLabel={by ? (sameSite ? `the ${by.name} tab above` : shortLabel(by)) : undefined}
                       duckedByName={by ? (sameSite ? "the tab above" : by.name) : undefined}
                       duckedByNumber={sameSite ? `deck ${String(sources.findIndex((x) => x.key === s.duckedBy) + 1).padStart(2, "0")}` : undefined}
+                      duckedByHolds={!!s.duckedBy && !!sources.find((x) => x.key === s.duckedBy)?.output?.holding}
                       spot={spotlight.size === 0 ? undefined : spotlight.has(s.key) ? "on" : "off"}
                       accent={spotlight.has(s.key) ? accent : undefined}
+                      lifted={lifted === s.key}
                       onTap={() => {
                         if (dragging || performance.now() - droppedAt.current < 350) return;
                         onSpotlight(s.key, !spotlight.has(s.key));
@@ -179,8 +279,12 @@ export function Rack(props: Props) {
             spotlit={lit}
             others={spotlight.size - (lit ? 1 : 0)}
             bypass={s.exempt}
+            shortSounds={!!s.shortSounds}
+            studioPause={s.output?.canPause && onStudioPause ? s.output.pauseAllowed : undefined}
             onSpotlight={() => onSpotlight(s.key, !lit)}
             onBypass={() => onBypass(s.key, !s.exempt)}
+            onShortSounds={() => onShortSounds(s.key, !s.shortSounds)}
+            onStudioPause={onStudioPause && s.output ? () => onStudioPause(s.key, !s.output!.pauseAllowed) : undefined}
             onJump={() => onFocus(s.key, d.tab?.id)}
             onClose={closeMenu}
           />

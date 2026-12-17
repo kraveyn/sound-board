@@ -21,16 +21,19 @@ namespace SoundBoard
         public double ModeAt;                                   // when it got to Mode
         public double FadeUntil;                                // Fading: when the page's own fade reaches silence
         public double CheckedAt = double.NegativeInfinity;      // Paused: when we last asked the page what it is doing
-        public string Waiting;                                  // the request still out: hold | pause | reset | check | mute | release; null = none
+        public string Waiting;                                  // the request still out: hold | pause | reset | check | mute | release | dip | undip; null = none
         public int WaitingId;
         public double SentAt;
         public string FollowUp;                                 // a request the last answer calls for: reset | mute
+        public bool Dipped;                                     // the page is turned down a little for a short sound above it
     }
 
     /// <summary>What is known about one tab right now.</summary>
     internal struct TabView
     {
         public bool Duck;          // the planner wants it quiet
+        public bool Dip;           // the planner wants it a little quieter for now (a short sound above it plays)
+        public bool CanDip;        // the connector can turn a page down part of the way (0.7 and later)
         public bool Audible;       // the browser says the tab makes sound (this trails the sound by a couple of seconds)
         public bool Muted, MutedByUs;
         public bool CanPage;       // the connector may reach into pages (the person allowed it site access)
@@ -54,6 +57,34 @@ namespace SoundBoard
     {
         public string Kind;
         public List<object[]> Steps;
+    }
+
+    internal static class TabLogic
+    {
+        private const int MaxIconChars = 60000;
+
+        /// <summary>
+        /// A tab's icon as the widget may show it: only a data: image (PNG, ICO, GIF, JPEG, WebP, BMP or SVG) that the
+        /// connector made in the browser. A site's address is dropped, so the widget never fetches anything from a site.
+        /// </summary>
+        public static string DataIcon(string url)
+        {
+            if (string.IsNullOrEmpty(url) || url.Length > MaxIconChars) return "";
+            string[] types = { "png", "x-icon", "vnd.microsoft.icon", "gif", "jpeg", "webp", "bmp", "svg+xml" };
+            foreach (string t in types)
+            {
+                string head = "data:image/" + t + ";base64,";
+                if (!url.StartsWith(head, StringComparison.Ordinal)) continue;
+                for (int i = head.Length; i < url.Length; i++)
+                {
+                    char c = url[i];
+                    bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+                    if (!ok) return "";
+                }
+                return url.Length > head.Length ? url : "";
+            }
+            return "";
+        }
     }
 
     /// <summary>
@@ -93,8 +124,13 @@ namespace SoundBoard
                     {
                         // muted by us, yet nothing holds it (an earlier run ended without letting go): unmute it
                         if (v.MutedByUs && v.Now - h.ModeAt >= StaleMuteMs) return Ask(h, v, "release", Steps(new object[] { "unmute" }));
+                        // a short sound above it: turn the page down part of the way, and back up after (it never pauses)
+                        bool dip = v.Dip && v.CanDip && v.CanPage && !v.Muted;
+                        if (dip && !h.Dipped) return Ask(h, v, "dip", Steps(new object[] { "dip", Dip.Gain, Dip.DownMs }));
+                        if (!dip && h.Dipped) return Ask(h, v, "undip", Steps(new object[] { "release", Dip.UpMs }));
                         return null;
                     }
+                    h.Dipped = false;   // the hold fades it on down from the dip, and letting go brings it all the way back
                     if (v.Muted && !v.MutedByUs) { To(h, TabMode.Left, v.Now); return null; }   // muted by the user: quiet, and theirs
                     if (v.MutedByUs) { To(h, TabMode.Muted, v.Now); return null; }             // still muted from an earlier run
                     if (!v.CanPage)
@@ -177,6 +213,12 @@ namespace SoundBoard
                 case "release":
                     To(h, TabMode.None, now);
                     return;
+                case "dip":
+                    h.Dipped = true;     // even unanswered: letting go of it later does no harm
+                    return;
+                case "undip":
+                    h.Dipped = false;
+                    return;
             }
         }
 
@@ -253,13 +295,13 @@ namespace SoundBoard
             TabHold h;
             if (!_holds.TryGetValue(k, out h))
             {
-                if (!v.Duck && !v.MutedByUs) return null;          // nothing to do, and nothing to remember
+                if (!v.Duck && !v.MutedByUs && !v.Dip) return null;   // nothing to do, and nothing to remember
                 h = new TabHold { ModeAt = v.Now };
                 _holds[k] = h;
             }
             var req = TabHoldLogic.Next(h, v);
             if (req != null) Send(conn, tab, h, req.Steps);
-            if (h.Mode == TabMode.None && h.Waiting == null && h.FollowUp == null && !v.Duck && !v.MutedByUs) _holds.Remove(k);
+            if (h.Mode == TabMode.None && h.Waiting == null && h.FollowUp == null && !h.Dipped && !v.Duck && !v.MutedByUs && !v.Dip) _holds.Remove(k);
             return TabHoldLogic.Name(h.Mode);
         }
 
@@ -310,7 +352,7 @@ namespace SoundBoard
             foreach (var kv in _holds.ToList())
             {
                 var h = kv.Value;
-                if (h.Mode == TabMode.None && h.Waiting == null) continue;
+                if (h.Mode == TabMode.None && h.Waiting == null && !h.Dipped) continue;
                 if (h.Mode == TabMode.Left) continue;
                 int colon = kv.Key.IndexOf(':');
                 int conn = int.Parse(kv.Key.Substring(0, colon));

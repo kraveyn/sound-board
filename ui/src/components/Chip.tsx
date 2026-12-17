@@ -1,3 +1,4 @@
+import { CircleX } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useBarSize } from "@/lib/barSize";
 import { bridge, isHost } from "@/lib/bridge";
@@ -92,6 +93,17 @@ export function Chip({ tone, spot, spotLabel }: Props) {
           {spot}
         </span>
       </div>
+      {/* off the screen, into the tray: it keeps working, and its tray icon brings it back. Resting on it doesn't open
+          the widget (leaving the bar's body stops its timer). */}
+      <button
+        className="bar-close"
+        aria-label="Hide to the tray"
+        title="Hide to the tray. It keeps working, and its tray icon brings it back."
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={() => bridge.send({ type: "hide" })}
+      >
+        <CircleX className="size-[14px]" strokeWidth={1.9} />
+      </button>
     </div>
   );
 }

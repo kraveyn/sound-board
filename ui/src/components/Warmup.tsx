@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FADE_DEFAULTS } from "@/lib/fades";
 import { describe, type Display } from "@/lib/naming";
-import type { BrowserLink, EngineState, HostEnv, Source } from "@/lib/types";
+import type { BrowserLink, EngineState, HostEnv, PairedBrowser, PairingState, Source, UpdateState } from "@/lib/types";
 import { ConnectSheet } from "./ConnectSheet";
 import { DeckMenuPanel } from "./DeckMenu";
 import { FadeSheet } from "./FadeSheet";
+import { BrowsersSheet } from "./PairSheet";
+import { RackSheet, TemplateButton } from "./RackSheet";
+import { UpdateSheet } from "./UpdateSheet";
 import { Footer } from "./Footer";
 import { Guide, NewNote } from "./Guide";
 import { MasterBar } from "./MasterBar";
@@ -39,6 +42,13 @@ const SOURCES: Source[] = [
   { ...base, key: "warm:b", type: "app", name: "Music", exe: "music.exe", playing: false, ducked: true, duckedBy: "warm:a", gain: 0.3, hold: "paused", music: true, controls: CONTROLS },
   { ...base, key: "warm:c", type: "app", name: "Chat", exe: "chat.exe", playing: true, ducked: false, exempt: true },
 ];
+// the paired browsers and a code showing, for the Pair browser sheet
+const PAIRED: PairedBrowser[] = [
+  { id: "0".repeat(32), name: "Browser", connected: true, pairedAt: 0, lastSeen: 0 },
+  { id: "1".repeat(32), name: "Another", connected: false, pairedAt: 0, lastSeen: 0 },
+];
+// a download under way, for the Updates sheet: its bar is the one piece that moves
+const UPDATE: UpdateState = { status: "downloading", current: "0.0.0", latest: "0.0.1", progress: 0.4, error: null, installed: true, fromDownload: false };
 const SPOTLIGHT = new Set(["warm:a"]);
 const NO_SPOTLIGHT = new Set<string>();
 const ACCENT = "oklch(0.64 0.19 25)";
@@ -201,6 +211,10 @@ export function Warmup({ env, menu, onDone }: Props) {
   const displays = useMemo(() => new Map<string, Display>(SOURCES.map((s) => [s.key, describe(s)] as const)), []);
   const state = useMemo(() => ({ ...STATE, spotlight: [...spot] }), [spot]);
   const lit = useSpotlight(state.spotlight, displays);
+  const pairing = useMemo<PairingState>(
+    () => ({ status: "waiting", code: "A1B2C-D3E4F-G5H6J-K7M8N-P9Q0RS", expiresAt: Date.now() + 60000, triesLeft: 2, browser: null, lifetimeMs: 60000 }),
+    [],
+  );
   const history = new Map(SOURCES.map((s, i) => [s.key, [0, 1, 2, 3, 4].map((k) => 0.2 + 0.7 * Math.abs(Math.sin((tick + k) * 0.9 + i)))] as const));
 
   return (
@@ -221,20 +235,26 @@ export function Warmup({ env, menu, onDone }: Props) {
               displays={displays}
               history={history}
               empty={null}
-              top={<MasterBar master={STATE.master} onVolume={noop} onMute={noop} />}
+              top={
+                <>
+                  <MasterBar master={STATE.master} onVolume={noop} onMute={noop} />
+                  <TemplateButton rack="reels" onOpen={noop} />
+                </>
+              }
               spotlight={spot}
               accent={ACCENT}
               onReorder={noop}
               onSpotlight={noop}
               onBypass={noop}
+              onShortSounds={noop}
               onTransport={noop}
               onFocus={noop}
               onVolume={noop}
             />
-            <Footer browsers={BROWSERS} fadeOutMs={STATE.fadeOutMs} fadeInMs={STATE.fadeInMs} onConnect={noop} onFades={noop} />
+            <Footer browsers={BROWSERS} fadeOutMs={STATE.fadeOutMs} fadeInMs={STATE.fadeInMs} paired={2} knocking onConnect={noop} onFades={noop} onPaired={noop} />
           </div>
         </div>
-        <ConnectSheet open env={env} browsers={BROWSERS} onClose={noop} />
+        <ConnectSheet open env={env} browsers={BROWSERS} paired={2} onPair={noop} onPaired={noop} onClose={noop} />
         <FadeSheet
           open
           fadeOutMs={FADE_DEFAULTS.fadeOutMs}
@@ -243,6 +263,9 @@ export function Warmup({ env, menu, onDone }: Props) {
           onChange={noop}
           onClose={noop}
         />
+        <RackSheet open rack="reels" order={[]} onChange={noop} onClose={noop} />
+        <BrowsersSheet open paired={PAIRED} pairing={pairing} browsers={BROWSERS} onClose={noop} />
+        <UpdateSheet open update={UPDATE} onClose={noop} />
         <div className="absolute right-2.5 top-1.5">
           <MenuPanel menu={menu} onPick={noop} note="Sound Board" />
         </div>
@@ -256,8 +279,10 @@ export function Warmup({ env, menu, onDone }: Props) {
               spotlit
               others={0}
               bypass
+              shortSounds
               onSpotlight={noop}
               onBypass={noop}
+              onShortSounds={noop}
               onJump={noop}
               className="animate-in fade-in zoom-in-95 duration-150"
               style={{ transformOrigin: "left top" }}

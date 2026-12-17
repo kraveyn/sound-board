@@ -13,6 +13,8 @@ namespace SoundBoard.CoreAudio
     {
         public const uint DEVICE_STATE_ACTIVE = 0x1;
         public const uint CLSCTX_ALL = 0x17;
+        public const uint AUDCLNT_SESSIONFLAGS_EXPIREWHENUNOWNED = 0x10000000, AUDCLNT_SESSIONFLAGS_DISPLAY_HIDE = 0x20000000;
+        public const int AUDCLNT_E_DEVICE_IN_USE = unchecked((int)0x8889000A);
     }
 
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
@@ -126,5 +128,22 @@ namespace SoundBoard.CoreAudio
         [PreserveSig] int GetMeteringChannelCount(out uint count);
         [PreserveSig] int GetChannelsPeakValues(uint count, IntPtr peaks);
         [PreserveSig] int QueryHardwareSupport(out uint mask);
+    }
+    /// <summary>A stream on an output device. Only used to ask whether the device is held in exclusive mode (never started).</summary>
+    [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioClient
+    {
+        [PreserveSig] int Initialize(int shareMode, uint streamFlags, long bufferDuration, long periodicity, IntPtr format, IntPtr sessionGuid);
+        [PreserveSig] int GetBufferSize(out uint frames);
+        [PreserveSig] int GetStreamLatency(out long latency);
+        [PreserveSig] int GetCurrentPadding(out uint padding);
+        [PreserveSig] int IsFormatSupported(int shareMode, IntPtr format, out IntPtr closest);
+        [PreserveSig] int GetMixFormat(out IntPtr format);
+        [PreserveSig] int GetDevicePeriod(out long defaultPeriod, out long minimumPeriod);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+        [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
     }
 }

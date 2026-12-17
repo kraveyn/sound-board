@@ -1,5 +1,6 @@
 import { Power } from "lucide-react";
 import { shortLabel, type Display } from "@/lib/naming";
+import { pausable } from "@/lib/output";
 import type { EngineState, Source } from "@/lib/types";
 import { cn, listNames } from "@/lib/utils";
 import { Fit } from "./Fit";
@@ -71,8 +72,14 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
     const mutedSources = sources.filter((s) => s.ducked && holdOf(s) === "muted");
     const paused = names(pausedSources);
     const muted = names(mutedSources);
+    // a music app that has the speakers to itself (FL Studio on ASIO4ALL) is in use rather than playing, and it ends when you leave its window
+    const holder = !!leader?.output?.holding;
+    const verb = holder ? "has the speakers" : "playing";
+    const until = holder ? "until you leave it" : "until it stops";
     if (paused.length === 0 && muted.length === 0) {
-      return { tone: "live", title: `${label(state.leader)} playing`, detail: "Anything below it waits its turn.", shorter: ["Below it waits its turn."] };
+      return holder
+        ? { tone: "live", title: `${label(state.leader)} ${verb}`, detail: "Everything else waits its turn.", shorter: ["Everything else waits."] }
+        : { tone: "live", title: `${label(state.leader)} playing`, detail: "Anything below it waits its turn.", shorter: ["Below it waits its turn."] };
     }
     const parts: string[] = [];
     const counts: string[] = [];
@@ -82,9 +89,22 @@ export function statusOf(state: EngineState, displays: Map<string, Display>): St
     const named = joined.charAt(0).toUpperCase() + joined.slice(1);
     return {
       tone: "hold",
-      title: `${label(state.leader)} playing`,
-      detail: `${named} until it stops`,
-      shorter: pausedSources.length + mutedSources.length > 1 ? [named, `${counts.join(", ")} until it stops`, counts.join(", ")] : [named],
+      title: `${label(state.leader)} ${verb}`,
+      detail: `${named} ${until}`,
+      shorter: pausedSources.length + mutedSources.length > 1 ? [named, `${counts.join(", ")} ${until}`, counts.join(", ")] : [named],
+    };
+  }
+
+  // a music app keeps the speakers while you use other windows: nothing else is heard unless Sound Board can pause it
+  const behind = sources.find((s) => s.output?.holding && !s.output.front && !s.hold);
+  if (behind?.output) {
+    const lets = pausable(behind.output);
+    return {
+      tone: "hold",
+      title: `${label(behind.key)} has the speakers`,
+      shorterTitle: [`${label(behind.key)} holds them`],
+      detail: lets ? "In the background. A sound on screen pauses it." : "In the background, so nothing else can play.",
+      shorter: lets ? ["A sound on screen pauses it.", "Pauses for what's on screen."] : ["Nothing else can play."],
     };
   }
 

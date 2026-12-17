@@ -70,8 +70,8 @@ export function css(c: Oklch) {
 }
 
 // ---- the colour of a logo we have no brand colour for -------------------------------------------------------------
-// App icons come from the host as data: addresses, so their pixels can be read. A site's favicon is read too when its
-// server allows it; otherwise the deck has no colour of its own and takes Sound Board's amber.
+// App icons and tab icons come from the host as data: addresses, so their pixels can be read. The page's security
+// policy lets images load only from data: and the app's icon folder, so nothing is ever fetched from a site.
 
 const read = new Map<string, Oklch | null | "pending">();
 const waiting = new Set<() => void>();

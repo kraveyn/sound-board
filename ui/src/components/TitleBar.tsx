@@ -11,6 +11,8 @@ export interface MenuItem {
   onSelect: () => void;
   tone?: "danger";
   divider?: boolean;
+  /** a light after the label, and on the menu's button: something here needs a look. The words say what ("an update is ready"). */
+  lamp?: string;
 }
 
 interface Props {
@@ -26,6 +28,7 @@ export function TitleBar({ pinned, onPin, onMinimize, menu, note, spot }: Props)
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLSpanElement>(null);
+  const flagged = menu.find((m) => m.lamp)?.lamp; // what the light on the button means, if there is one
   useBarSize(title); // the window folds up around this title, so it knows the bar's size before it ever folds
 
   useEffect(() => {
@@ -81,8 +84,16 @@ export function TitleBar({ pinned, onPin, onMinimize, menu, note, spot }: Props)
         </button>
 
         <div ref={menuRef} className="relative" data-no-drag>
-          <button className="icon-btn" aria-haspopup="menu" aria-expanded={open} aria-label="More" title="More" onClick={() => setOpen((o) => !o)}>
+          <button
+            className="icon-btn relative"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-label={flagged ? `More: ${flagged}` : "More"}
+            title={flagged ? `More (${flagged})` : "More"}
+            onClick={() => setOpen((o) => !o)}
+          >
             <EllipsisVertical className="size-4" />
+            {flagged && <span className="lamp absolute right-1 top-1 border border-[hsl(var(--rim))]" data-tone="signal" aria-hidden="true" />}
           </button>
           {open && (
             <MenuPanel
@@ -121,6 +132,7 @@ export function MenuPanel({ menu, note, onPick }: { menu: MenuItem[]; note?: str
           >
             <m.icon className="size-[15px] flex-none opacity-75" />
             <span className="truncate">{m.label}</span>
+            {m.lamp && <span className="lamp ml-auto flex-none" data-tone="signal" aria-hidden="true" />}
           </button>
         </Fragment>
       ))}

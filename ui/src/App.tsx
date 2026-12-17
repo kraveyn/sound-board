@@ -1,24 +1,28 @@
-import { Power, Puzzle, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Download, EyeOff, Power, Puzzle, RefreshCw, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Chip } from "@/components/Chip";
 import { ConnectSheet } from "@/components/ConnectSheet";
 import { FadeSheet } from "@/components/FadeSheet";
+import { RackSheet, TemplateButton } from "@/components/RackSheet";
 import { Footer } from "@/components/Footer";
 import { Guide, NewNote } from "@/components/Guide";
 import { MasterBar } from "@/components/MasterBar";
+import { BrowsersSheet, PairNote } from "@/components/PairSheet";
 import { Rack } from "@/components/Rack";
 import { ResizeEdges } from "@/components/ResizeEdges";
 import { SpotLogos } from "@/components/SpotLogos";
 import { StatusStrip, statusOf } from "@/components/StatusStrip";
 import { TitleBar, type MenuItem } from "@/components/TitleBar";
+import { UpdateNote, UpdateSheet } from "@/components/UpdateSheet";
 import { Warmup } from "@/components/Warmup";
 import { Welcome } from "@/components/Welcome";
 import { bridge, isHost } from "@/lib/bridge";
 import { FADE_DEFAULTS } from "@/lib/fades";
 import { describe, type Display } from "@/lib/naming";
 import { useSpotlight } from "@/lib/spotlight";
-import type { Source, TransportAction, UiMessage } from "@/lib/types";
+import type { RackKind, RackName, Source, TransportAction, UiMessage } from "@/lib/types";
+import { menuLabel } from "@/lib/update";
 import { useEngine } from "@/lib/useEngine";
 
 const send = (msg: UiMessage) => bridge.send(msg);
@@ -43,6 +47,10 @@ export default function App() {
   const [step, setStep] = useState<"listen" | "arrange">("listen");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [fadesOpen, setFadesOpen] = useState(false);
+  const [rackOpen, setRackOpen] = useState(false);
+  // Pair browser: closed, or open on the paired browsers ("list") or on a fresh code ("pair")
+  const [pairOpen, setPairOpen] = useState<false | "list" | "pair">(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   const [warming, setWarming] = useState(true); // see Warmup
   const warmed = useCallback(() => {
     setWarming(false);
@@ -69,11 +77,16 @@ export default function App() {
   const spot = useSpotlight(state?.enabled ? state.spotlight : undefined, displays);
   const logos = spot.list.length > 0 ? <SpotLogos spot={spot} displays={displays} /> : undefined;
 
-  const onReorder = useCallback((keys: string[]) => {
+  const onReorder = useCallback((keys: string[], settled = true) => {
     setLocal({ keys, at: Date.now() });
-    send({ type: "reorder", keys });
+    if (settled) send({ type: "reorder", keys });
   }, []);
   const onBypass = useCallback((key: string, value: boolean) => send({ type: "setExempt", key, value }), []);
+  const onShortSounds = useCallback((key: string, value: boolean) => send({ type: "setShortSounds", key, value }), []);
+  const onStudioPause = useCallback((key: string, value: boolean) => send({ type: "setStudioPause", key, value }), []);
+  const openRack = useCallback(() => setRackOpen(true), []);
+  const closeRack = useCallback(() => setRackOpen(false), []);
+  const onRack = useCallback((rack: RackName, order: RackKind[]) => send({ type: "setRack", rack, order }), []);
   const onSpotlight = useCallback((key: string, value: boolean) => send({ type: "spotlight", key, value }), []);
   const onTransport = useCallback((key: string, action: TransportAction) => send({ type: "transport", key, action }), []);
   const onFocus = useCallback((key: string, tab?: string) => send({ type: "focus", key, tab }), []);
@@ -82,6 +95,23 @@ export default function App() {
   const onMasterMute = useCallback((muted: boolean) => send({ type: "setMaster", muted }), []);
   const onPower = useCallback((value: boolean) => send({ type: "setEnabled", value }), []);
   const openSheet = useCallback(() => setSheetOpen(true), []);
+  const openPaired = useCallback(() => {
+    setSheetOpen(false);
+    setPairOpen("list");
+  }, []);
+  const openPair = useCallback(() => {
+    setSheetOpen(false);
+    setPairOpen("pair");
+  }, []);
+  const closePair = useCallback(() => setPairOpen(false), []);
+  const openUpdates = useCallback(() => setUpdatesOpen(true), []);
+  const closeUpdates = useCallback(() => setUpdatesOpen(false), []);
+  // the line on the first screen: its button opens the sheet and starts the check, as pressing the sheet's own would
+  const checkFromNote = useCallback(() => {
+    setUpdatesOpen(true);
+    send({ type: "checkUpdate" });
+  }, []);
+  const onDismissUnpaired = useCallback(() => send({ type: "dismissUnpaired" }), []);
   const closeSheet = useCallback(() => setSheetOpen(false), []);
   const openFades = useCallback(() => setFadesOpen(true), []);
   const closeFades = useCallback(() => setFadesOpen(false), []);
@@ -92,9 +122,11 @@ export default function App() {
   const guiding = !!state && !state.onboarded && introDone;
   const connected = (state?.browsers.length ?? 0) > 0;
   const off = !!state && !state.enabled;
+  const update = state?.update ?? null; // null: an app without updating, which shows nothing about it
+  const updatesShown = updatesOpen && !!update;
 
   // Setting up (the intro, adding the connector) often means clicking into a browser: stay open meanwhile.
-  const holdOpen = !state || welcome || guiding || sheetOpen;
+  const holdOpen = !state || welcome || guiding || sheetOpen || !!pairOpen;
   useEffect(() => {
     send({ type: "holdOpen", value: holdOpen });
   }, [holdOpen]);
@@ -102,6 +134,16 @@ export default function App() {
   const menu: MenuItem[] = [
     { label: "Fade timing…", icon: SlidersHorizontal, onSelect: openFades },
     { label: "Split browser tabs…", icon: Puzzle, onSelect: openSheet },
+    ...(update
+      ? [
+          {
+            label: menuLabel(update),
+            icon: update.status === "available" ? Download : RefreshCw,
+            onSelect: openUpdates,
+            lamp: update.status === "available" && update.installed ? "an update is ready" : undefined,
+          },
+        ]
+      : []),
     {
       label: "Replay the intro",
       icon: RotateCcw,
@@ -111,7 +153,8 @@ export default function App() {
         send({ type: "onboarded", value: false });
       },
     },
-    { label: "Quit Sound Board", icon: Power, onSelect: () => send({ type: "quit" }), tone: "danger", divider: true },
+    { label: "Hide to the tray", icon: EyeOff, onSelect: () => send({ type: "hide" }), divider: true },
+    { label: "Quit Sound Board", icon: Power, onSelect: () => send({ type: "quit" }), tone: "danger" },
   ];
 
   const backdrop = isHost ? env?.backdrop || "acrylic" : "preview";
@@ -139,7 +182,7 @@ export default function App() {
       data-backdrop={backdrop}
       data-view={view}
       data-off={off || undefined}
-      data-sheet={sheetOpen || fadesOpen ? "" : undefined}
+      data-sheet={sheetOpen || fadesOpen || rackOpen || updatesShown || !!pairOpen ? "" : undefined}
       data-warming={warming || undefined}
       style={glass}
       onPointerDownCapture={() => send({ type: "touch" })}
@@ -192,17 +235,26 @@ export default function App() {
             ) : (
               <NewNote sources={sources} displays={displays} onAck={() => send({ type: "ackAll" })} />
             )}
+            <PairNote unpaired={state.unpaired ?? null} onPair={openPair} onDismiss={onDismissUnpaired} />
+            <UpdateNote fromDownload={!guiding && !!update?.installed && update.fromDownload} onCheck={checkFromNote} />
             <Rack
               sources={sources}
               displays={displays}
               history={history}
               empty={<EmptyRack guiding={guiding} />}
-              top={<MasterBar master={state.master} onVolume={onMaster} onMute={onMasterMute} />}
+              top={
+                <>
+                  <MasterBar master={state.master} onVolume={onMaster} onMute={onMasterMute} />
+                  <TemplateButton rack={state.rack ?? "newest"} onOpen={openRack} />
+                </>
+              }
               spotlight={spot.keys}
               accent={spot.accent}
               onReorder={onReorder}
               onSpotlight={onSpotlight}
               onBypass={onBypass}
+              onShortSounds={onShortSounds}
+              onStudioPause={onStudioPause}
               onTransport={onTransport}
               onFocus={onFocus}
               onVolume={onVolume}
@@ -211,15 +263,34 @@ export default function App() {
               browsers={state.browsers}
               fadeOutMs={state.fadeOutMs ?? FADE_DEFAULTS.fadeOutMs}
               fadeInMs={state.fadeInMs ?? FADE_DEFAULTS.fadeInMs}
+              paired={state.paired?.length ?? 0}
+              knocking={!!state.unpaired}
               onConnect={openSheet}
               onFades={openFades}
+              onPaired={openPaired}
             />
           </div>
         </>
       )}
       </div>
 
-      <ConnectSheet open={sheetOpen} env={env} browsers={state?.browsers ?? []} onClose={closeSheet} />
+      <ConnectSheet
+        open={sheetOpen}
+        env={env}
+        browsers={state?.browsers ?? []}
+        paired={state?.paired?.length ?? 0}
+        onPair={openPair}
+        onPaired={openPaired}
+        onClose={closeSheet}
+      />
+      <BrowsersSheet
+        open={!!pairOpen}
+        pairNow={pairOpen === "pair"}
+        paired={state?.paired ?? []}
+        pairing={state?.pairing ?? null}
+        browsers={state?.browsers ?? []}
+        onClose={closePair}
+      />
       <FadeSheet
         open={fadesOpen}
         fadeOutMs={state?.fadeOutMs ?? FADE_DEFAULTS.fadeOutMs}
@@ -228,6 +299,8 @@ export default function App() {
         onChange={onFades}
         onClose={closeFades}
       />
+      <RackSheet open={rackOpen} rack={state?.rack ?? "newest"} order={state?.rackOrder ?? []} onChange={onRack} onClose={closeRack} />
+      <UpdateSheet open={updatesOpen} update={update} onClose={closeUpdates} />
       <ResizeEdges />
       </div>
     </div>

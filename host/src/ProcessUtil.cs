@@ -50,7 +50,9 @@ namespace SoundBoard
             { "microsoft.media.player.exe", "Media Player" }, { "wmplayer.exe", "Windows Media Player" },
             { "potplayermini64.exe", "PotPlayer" }, { "mpc-hc64.exe", "MPC-HC" }, { "obs64.exe", "OBS Studio" },
             { "code.exe", "VS Code" }, { "instagram.exe", "Instagram" }, { "netflix.exe", "Netflix" },
-            { "powershell.exe", "Windows PowerShell" }, { "pwsh.exe", "PowerShell" }
+            { "powershell.exe", "Windows PowerShell" }, { "pwsh.exe", "PowerShell" },
+            { "fl64.exe", "FL Studio" }, { "fl.exe", "FL Studio" }, { "omnisphere.exe", "Omnisphere" }, { "trilian.exe", "Trilian" },
+            { "keyscape.exe", "Keyscape" }, { "reaper.exe", "REAPER" }, { "audacity.exe", "Audacity" }, { "vital.exe", "Vital" }
         };
 
         private static readonly HashSet<string> Browsers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

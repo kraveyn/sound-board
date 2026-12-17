@@ -235,6 +235,12 @@
       }
       return { played, wait: fadeTo(1, ms), mode };
     },
+    // a short sound (a chess move) above it: part of the way down, still playing; release brings it back up
+    dip(v, ms) {
+      const n = Number(v);
+      if (mode !== 'free' || !Number.isFinite(n)) return { wait: 0, mode };
+      return { wait: fadeTo(clamp(n), ms), mode };
+    },
     // the tab is about to be unmuted: start from silence and fade up
     rise(ms) {
       fadeTo(0, 0);

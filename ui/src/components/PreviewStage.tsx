@@ -1,4 +1,4 @@
-import { Bell, Clapperboard, Music2, Play, type LucideIcon } from "lucide-react";
+import { AppWindow, Bell, Clapperboard, KeyRound, Music2, Play, ShieldAlert, ShieldX, SlidersVertical, type LucideIcon } from "lucide-react";
 import { useEffect, useReducer, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { BAR_HEIGHT } from "@/lib/barSize";
@@ -33,7 +33,17 @@ const CONTROLS: Control[] = [
   { key: "tab:Opera GX#311", label: "YouTube video", icon: Play },
   { key: "tab:Opera GX#318", label: "YouTube tab 2", icon: Play },
   { key: "app:spotify.exe", label: "Spotify", icon: Music2 },
+  // a music app on ASIO4ALL: it has the speakers to itself while it plays; its window in front or behind is the other switch
+  { key: "app:fl64.exe", label: "FL Studio", icon: SlidersVertical },
+  { key: "studio:front", label: "In FL's window", icon: AppWindow },
   { key: "app:discord.exe", label: "Discord ping", icon: Bell, momentary: true },
+];
+
+// What the person does in a browser while a code shows, and a connector that isn't paired knocking
+const PAIRING: { label: string; title: string; icon: LucideIcon; run: (m: ReturnType<typeof bridge.mock>) => void }[] = [
+  { label: "Knock", title: "An unpaired connector in Brave knocks", icon: ShieldAlert, run: (m) => m?.knockUnpaired("Brave") },
+  { label: "Right code", title: "Paste the code that shows in the widget", icon: KeyRound, run: (m) => m?.pasteCode("Brave") },
+  { label: "Wrong code", title: "Try a wrong code (the third one uses the code up)", icon: ShieldX, run: (m) => m?.wrongCode() },
 ];
 
 /**
@@ -62,7 +72,7 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
 
   // a click anywhere outside the widget stands in for clicking another app
   const clickAway = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest("[data-widget],aside,[role=status]")) return;
+    if ((e.target as HTMLElement).closest("[data-widget],aside,[role=status],[role=menu]")) return; // a menu is drawn outside the widget's box, but is part of it
     if (mock?.collapse()) refresh();
   };
 
@@ -115,6 +125,23 @@ export function PreviewStage({ children }: { children: React.ReactNode }) {
                 </button>
               );
             })}
+          </div>
+          {/* pairing: what the person does in the browser, since a page can't pair a real one */}
+          <div className="mt-3 grid grid-cols-3 gap-1.5" role="group" aria-label="Pairing, in the browser">
+            {PAIRING.map((c) => (
+              <button
+                key={c.label}
+                title={c.title}
+                onClick={() => {
+                  c.run(mock);
+                  refresh();
+                }}
+                className="flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-md bg-ink/[0.07] px-1.5 text-sm font-medium text-ink/75 shadow-[inset_0_0_0_1px_hsl(var(--ink)/0.08)] transition-colors hover:bg-ink/[0.12] hover:text-ink"
+              >
+                <c.icon className="size-3.5 flex-none" />
+                <span className="truncate">{c.label}</span>
+              </button>
+            ))}
           </div>
           <label className="mt-3 flex items-center justify-between gap-3 text-sm text-ink/70">
             Play the demo by itself
